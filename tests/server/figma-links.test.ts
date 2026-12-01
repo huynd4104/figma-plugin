@@ -92,7 +92,7 @@ function ctxWith(channels: Array<{ channel: string; fileName: string }>, rest?: 
   const ctx = {
     runValidated: async (op: string, params: Record<string, unknown>, _s?: string, route?: unknown) => {
       calls.push({ op, params, route });
-      if (op === "list_channels") return channels.map((c) => ({ channel: c.channel, plugin: { fileName: c.fileName } }));
+      if (op === "list_channels") return channels.map((c) => ({ channel: c.channel, plugin: { fileName: c.fileName, ...(c as { plugin?: object }).plugin } }));
       return { via: "plugin", op, params };
     },
     runWrite: async () => null,
@@ -216,5 +216,53 @@ describe("motion of a closed file (REST interactions, transition duration in ms)
     const full = compactTree(node, "full", 0, 10).tree.motion as Array<{ actions: Array<{ transition: { duration: number } }> }>;
     expect(full[0]!.actions[0]!.transition.duration).toBe(0.3);
     expect(compactTree({ ...node, interactions: [] }, "design", 0, 10).tree.motion).toBeUndefined();
+  });
+});
+
+describe("links: review 2026-12-01", () => {
+  it("keeps the node of a link pasted with trailing punctuation, brackets or a list of ids", () => {
+    const base = "https://www.figma.com/design/K1/Name?node-id=12-345";
+    expect(parseFigmaLink(`${base})`)?.nodeId).toBe("12:345");
+    expect(parseFigmaLink(`${base}.`)?.nodeId).toBe("12:345");
+    expect(parseFigmaLink(`<${base}>`)?.nodeId).toBe("12:345");
+    expect(parseFigmaLink("https://www.figma.com/design/K1/Name?node-id=12-345,13-1")?.nodeId).toBe("12:345");
+    expect(parseFigmaLink("https://www.figma.com/proto/K1/Name?starting-point-node-id=5%3A6")?.nodeId).toBe("5:6");
+    expect(parseFigmaLink("https://www.figma.com/site/K1/Name")?.fileKey).toBe("K1");
+  });
+
+  it("a malformed slug does not throw; an unreadable node-id is flagged, not dropped", () => {
+    expect(parseFigmaLink("https://www.figma.com/design/K1/Name%E0?node-id=1-2")?.nodeId).toBe("1:2");
+    expect(parseFigmaLink("https://www.figma.com/design/K1/Name?node-id=abc")).toMatchObject({ fileKey: "K1", invalidNodeId: "abc" });
+  });
+
+  it("an unreadable node-id is an error, not a silent whole-page read", async () => {
+    const { ctx, calls } = ctxWith([{ channel: "b", fileName: "Name" }]);
+    const e = (await handleRead(ctx, "get_design_context", { url: "https://www.figma.com/design/K1/Name?node-id=oops" }).catch((x) => x)) as Error;
+    expect(String(e.message)).toMatch(/not a node id/);
+    expect(calls.some((c) => c.op === "get_design_context")).toBe(false);
+  });
+
+  it("matches the open window by fileKey, never a same-named OTHER file", async () => {
+    const { ctx, calls } = ctxWith([
+      { channel: "other", fileName: "Glass Liquid - ArtMate IOS (Copy)", plugin: { fileKey: "ZZZ999", fileName: "Glass Liquid - ArtMate IOS (Copy)" } },
+      { channel: "mine", fileName: "Renamed since", plugin: { fileKey: "AbC123xyz", fileName: "Renamed since" } },
+    ] as never);
+    await handleRead(ctx, "get_design_context", { url: LINK, detail: "compact" });
+    expect(calls.find((c) => c.op === "get_design_context")!.route).toMatchObject({ channel: "mine" });
+  });
+
+  it("a {fileKey} read of an open file spends no REST request on learning its name", async () => {
+    const urls: string[] = [];
+    const fetchImpl = async (url: string) => {
+      urls.push(url);
+      return Response.json({ name: "x", document: { children: [] } });
+    };
+    const { ctx, calls } = ctxWith(
+      [{ channel: "mine", fileName: "Whatever", plugin: { fileKey: "AbC123xyz", fileName: "Whatever" } }] as never,
+      { token: "tok", fetch: fetchImpl },
+    );
+    await handleRead(ctx, "get_node", { fileKey: "AbC123xyz", nodeId: "12:345" });
+    expect(urls).toEqual([]);
+    expect(calls.find((c) => c.op === "get_node")!.route).toMatchObject({ channel: "mine" });
   });
 });

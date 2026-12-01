@@ -47,7 +47,7 @@ import {
   type HostResolver,
 } from "./security.js";
 import type { Session } from "./session.js";
-import { validateOperation, isReadOp } from "./validate.js";
+import { validateOperation, isReadOp, isWriteOp } from "./validate.js";
 import { loadIconSvg, searchIcons as searchIconsSvc, type Fetcher, type IconLibrary } from "./icons.js";
 import { runUserflow } from "./userflow.js";
 import { translateProps, type ComponentMap, type Translated } from "../shared/component-map.js";
@@ -1178,8 +1178,12 @@ function buildFigmaProxy(
         // file would happily export a node with the same id from the wrong file.
         const channels = (await call("list_channels", {})) as unknown[];
         if (Array.isArray(channels) && channels.length) {
-          const info = (await call("get_document_info", {})) as { fileName?: string };
-          linkFileMatches = !!link.slug && fileNameKey(info?.fileName ?? "") === fileNameKey(link.slug);
+          const info = (await call("get_document_info", {})) as { fileName?: string; fileKey?: string | null };
+          // The window's own key decides; its NAME only when it reports none
+          // (two open "Untitled" files are different files).
+          linkFileMatches = info?.fileKey
+            ? info.fileKey === link.fileKey
+            : !!link.slug && fileNameKey(info?.fileName ?? "") === fileNameKey(link.slug);
         } else linkFileMatches = false;
         o.source = linkFileMatches ? "plugin" : "rest";
       }
@@ -2293,14 +2297,51 @@ async function runBatch(
     // audits, screenshots) needs what its items would each get on their own.
     // The plugin pings progress after every item, which resets the timer too.
     const chunkTimeoutMs = runnable.reduce((sum, it) => sum + (OP_TIMEOUTS[it.op] ?? DEFAULT_OP_TIMEOUT_MS), 0);
-    const res = await deps.runOp(
-      "batch",
-      {
-        ops: runnable.map((it) => ({ op: it.op, params: it.params })),
-        chunk: { index: chunkIndex, total: chunkTotal },
-      },
-      { timeoutMs: chunkTimeoutMs },
-    );
+    let res: BridgeResponse;
+    try {
+      res = await deps.runOp(
+        "batch",
+        {
+          ops: runnable.map((it) => ({ op: it.op, params: it.params })),
+          chunk: { index: chunkIndex, total: chunkTotal },
+        },
+        { timeoutMs: chunkTimeoutMs },
+      );
+    } catch (err) {
+      // A transport failure (timeout, reconnect, leader gone) REJECTS rather
+      // than returning ok:false. Letting it escape threw away the report of
+      // every chunk already committed in Figma — the agent saw one error,
+      // could not tell what had landed, and a retry duplicated up to 100
+      // nodes. Keep the report: this chunk's items carry the error (its hint
+      // says whether they may have landed), later chunks were never sent.
+      const e = toBridgeError(err);
+      for (const it of runnable) {
+        results.push({
+          index: it.index,
+          ok: false,
+          error: {
+            code: e.code,
+            message: e.message,
+            hint:
+              (isWriteOp(it.op) ? "This item MAY have been applied before the failure — check the canvas before retrying it. " : "") +
+              (e.hint ?? ""),
+          },
+        });
+      }
+      for (let index = start + BATCH_CHUNK_SIZE; index < total; index++) {
+        results.push({
+          index,
+          ok: false,
+          error: {
+            code: e.code,
+            message: "Not sent: an earlier chunk of this batch failed in transport.",
+            hint: "Nothing was done for this item — it is safe to send again once figma_status shows the plugin connected.",
+          },
+        });
+      }
+      warnings.push(`batch stopped at chunk ${chunkIndex + 1}/${chunkTotal}: ${e.message} Items before index ${start} completed; see results for the rest.`);
+      break;
+    }
     // Dedupe: the same safe-default warning fires on every node of a large
     // draw, and N identical copies teach the agent nothing the first one did
     // not — they just cost tokens.

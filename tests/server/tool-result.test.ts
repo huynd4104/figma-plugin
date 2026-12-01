@@ -20,10 +20,14 @@ describe("toToolResult", () => {
     expect(image.mimeType).toBe("image/jpeg");
   });
 
-  it("keeps SVG/PDF as data (not previewable image blocks)", () => {
+  it("keeps SVG/PDF as data (not previewable image blocks); SVG comes back as readable markup", () => {
     const svg = toToolResult({ format: "SVG", nodeId: "1:2", base64: "PHN2Zz4=" });
     expect(svg.content.some((c) => c.type === "image")).toBe(false);
-    expect((svg.content[0] as { text: string }).text).toContain("PHN2Zz4=");
+    // review 2026-12-01: the markup itself, not base64 — a third smaller and
+    // readable for inlining an icon in code.
+    expect(JSON.parse((svg.content[0] as { text: string }).text)).toEqual({ format: "SVG", nodeId: "1:2", svg: "<svg>" });
+    const pdf = toToolResult({ format: "PDF", nodeId: "1:2", base64: "JVBERi0=" });
+    expect((pdf.content[0] as { text: string }).text).toContain("JVBERi0=");
   });
 
   it("unwraps a warnings-wrapped image result and preserves warnings", () => {

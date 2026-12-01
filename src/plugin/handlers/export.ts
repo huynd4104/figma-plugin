@@ -72,12 +72,31 @@ export async function screenshot(ctx: HandlerContext): Promise<unknown> {
   };
 }
 
+/**
+ * Longest side an export_node raster may have. Assets legitimately go higher
+ * than a screenshot (an @4x hero), but past this a PNG of a page-size frame
+ * can exceed the bridge's 64 MB WebSocket frame — the socket closes, the read
+ * is reported "safe to retry", and the retry hits the same wall.
+ */
+export const EXPORT_MAX_SIDE = 8192;
+
 /** export_node: PNG/SVG/JPG/PDF export of a node → base64. */
 export async function exportNode(ctx: HandlerContext): Promise<unknown> {
   const p = ctx.params;
   const node = await requireNode(p.nodeId ?? p.id);
   const fmt = String(p.format ?? "PNG").toUpperCase();
-  const scale = typeof p.scale === "number" ? p.scale : 1;
+  let scale = typeof p.scale === "number" && p.scale > 0 ? p.scale : 1;
+  if (fmt === "PNG" || fmt === "JPG" || fmt === "JPEG") {
+    const bounds = exportBounds(node);
+    const side = bounds ? Math.max(bounds.width, bounds.height) : 0;
+    if (side > 0 && side * scale > EXPORT_MAX_SIDE) {
+      const asked = scale;
+      scale = EXPORT_MAX_SIDE / side;
+      ctx.warn(
+        `At scale ${asked} "${node.name}" would be ${Math.round(side * asked)}px on its longest side; scaled to ${Math.round(scale * 1000) / 1000} to stay within ${EXPORT_MAX_SIDE}px. For large assets use figma.exportAssets, which writes files instead of returning bytes.`,
+      );
+    }
+  }
 
   let settings: ExportSettings;
   switch (fmt) {
@@ -105,6 +124,7 @@ export async function exportNode(ctx: HandlerContext): Promise<unknown> {
   return {
     format: fmt === "JPEG" ? "JPG" : fmt,
     nodeId: node.id,
+    ...(fmt === "PNG" || fmt === "JPG" || fmt === "JPEG" ? { scale } : {}),
     base64: bytesToBase64(bytes),
   };
 }

@@ -63,6 +63,8 @@ function makeNode(id: string, type: string): FakeNode {
     cornerRadius: 0,
     layoutAlign: "INHERIT",
     layoutGrow: 0,
+    layoutSizingHorizontal: "FIXED",
+    layoutSizingVertical: "FIXED",
     removed: false,
     children: [] as FakeNode[],
     parent: null,
@@ -294,8 +296,66 @@ describe("create — sizing safe defaults", () => {
     const c = ctx({ type: "FRAME", parentId: parent.id, layoutMode: "HORIZONTAL", width: 100, height: 50 });
     const res = (await create(c)) as { id: string };
     const node = mustGet(res.id);
+    // The height was given, so the counter axis is FIXED at it — the caller's
+    // own number, nothing to warn about (2026-12-01 review).
     expect(node.counterAxisSizingMode).toBe("FIXED");
+    expect(c.warnings.some((w) => /counterAxisSizingMode/.test(w))).toBe(false);
+  });
+
+  it("a VERTICAL child with no width under a fixed parent still defaults its width axis to FIXED, with a warning", async () => {
+    const parent = addParent();
+    const c = ctx({ type: "FRAME", parentId: parent.id, layoutMode: "VERTICAL" });
+    const res = (await create(c)) as { id: string };
+    expect(mustGet(res.id).counterAxisSizingMode).toBe("FIXED");
     expect(c.warnings.some((w) => /counterAxisSizingMode/.test(w))).toBe(true);
+  });
+
+  /**
+   * A frame that behaves like Figma's: both sizing modes start AUTO, and
+   * switching auto-layout on collapses each AUTO axis to its (empty) content.
+   * The shared fake starts FIXED, which is why the two bugs below could not
+   * go red against it.
+   */
+  function figmaLikeFrames(): void {
+    (globalThis as any).figma.createFrame = () => {
+      const n = register(makeNode(`10:${++seq}`, "FRAME"));
+      n.primaryAxisSizingMode = "AUTO";
+      n.counterAxisSizingMode = "AUTO";
+      let mode = "NONE";
+      Object.defineProperty(n, "layoutMode", {
+        get: () => mode,
+        set(v: string) {
+          mode = v;
+          if (v === "NONE") return;
+          const hz = v === "HORIZONTAL";
+          if (n.primaryAxisSizingMode === "AUTO") hz ? (n.width = 0) : (n.height = 0);
+          if (n.counterAxisSizingMode === "AUTO") hz ? (n.height = 0) : (n.width = 0);
+        },
+      });
+      return n;
+    };
+  }
+
+  it("a HORIZONTAL row with no height is NOT locked at a fixed height (its counter axis is height)", async () => {
+    figmaLikeFrames();
+    const parent = addParent();
+    const c = ctx({ type: "FRAME", parentId: parent.id, layoutMode: "HORIZONTAL", width: 200 });
+    const res = (await create(c)) as { id: string };
+    const node = mustGet(res.id);
+    expect(node.counterAxisSizingMode).toBe("AUTO");
+    expect(node.primaryAxisSizingMode).toBe("FIXED");
+    expect(node.width).toBe(200);
+  });
+
+  it("an explicit w/h survives turning auto-layout on (sizing FIXED, size re-asserted)", async () => {
+    figmaLikeFrames();
+    const parent = addParent();
+    const c = ctx({ type: "FRAME", parentId: parent.id, layoutMode: "VERTICAL", width: 390, height: 844 });
+    const res = (await create(c)) as { id: string };
+    const node = mustGet(res.id);
+    expect(node.primaryAxisSizingMode).toBe("FIXED");
+    expect(node.counterAxisSizingMode).toBe("FIXED");
+    expect([node.width, node.height]).toEqual([390, 844]);
   });
 
   it("an explicit counterAxisSizingMode is honoured and not warned about", async () => {
@@ -605,5 +665,41 @@ describe("error reporting", () => {
     const wrapped = toBridgeError(new Error("boom"));
     expect(wrapped.code).toBe(ErrorCode.INTERNAL);
     expect(wrapped.message).toBe("boom");
+  });
+});
+
+describe("create — design fidelity (review 2026-12-01)", () => {
+  it("layoutSizingHorizontal:FILL in an auto-layout parent is applied (it was silently dropped)", async () => {
+    const parent = addParent();
+    parent.layoutMode = "VERTICAL";
+    const res = (await create(
+      ctx({ type: "FRAME", parentId: parent.id, layoutMode: "HORIZONTAL", itemSpacing: 8, layoutSizingHorizontal: "FILL" }),
+    )) as { id: string };
+    expect(mustGet(res.id).layoutSizingHorizontal).toBe("FILL");
+  });
+
+  it("FILL under a plain parent is a warning naming the fix", async () => {
+    const parent = addParent();
+    const c = ctx({ type: "RECTANGLE", parentId: parent.id, layoutSizingHorizontal: "FILL" });
+    await create(c);
+    expect(c.warnings.some((w) => /needs an auto-layout parent/.test(w))).toBe(true);
+  });
+
+  it("a create that throws halfway removes the node it already put on the canvas", async () => {
+    const parent = addParent();
+    const before = nodes.size;
+    const e = await create(
+      ctx({ type: "TEXT", parentId: parent.id, characters: "Hi", lineHeight: "tall" }),
+    ).catch((x) => x);
+    expect(e).toBeInstanceOf(HandlerError);
+    const made = [...nodes.values()].slice(before);
+    expect(made.length).toBeGreaterThan(0);
+    expect(made.every((n) => n.removed)).toBe(true);
+  });
+
+  it("fill:\"transparent\" is no paint, not Figma's white default", async () => {
+    const parent = addParent();
+    const res = (await create(ctx({ type: "FRAME", parentId: parent.id, fill: "transparent" }))) as { id: string };
+    expect(mustGet(res.id).fills).toEqual([]);
   });
 });

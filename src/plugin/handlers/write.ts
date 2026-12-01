@@ -4,6 +4,9 @@ import { resolveParent, insertInto } from "../insert.js";
 import { toPaints, toEffects } from "../paints.js";
 import { loadNodeFonts, loadFontWithFallback, DEFAULT_FONT } from "../fonts.js";
 import { serializeNode } from "../serialize.js";
+import { applySizingProps } from "../layout-sizing.js";
+import { applyChildLayoutProps } from "../child-layout.js";
+import { applyNonHexColor } from "./create.js";
 import { applyTextAlign } from "./text.js";
 import { findVariableByName, bindVariableToField, expandBindableField } from "./tokens.js";
 import {
@@ -53,6 +56,8 @@ export async function modify(ctx: HandlerContext): Promise<unknown> {
     "fills" in node
   ) {
     (node as GeometryMixin).fills = toPaints(props.fill);
+  } else if (props.fills === undefined && "fills" in node && props.fill !== undefined && !isRgbObject(props.fill)) {
+    applyNonHexColor(node as SceneNode, "fill", props.fill, ctx);
   }
   if (props.strokes !== undefined && "strokes" in node) {
     (node as GeometryMixin).strokes = toPaints(props.strokes);
@@ -64,6 +69,8 @@ export async function modify(ctx: HandlerContext): Promise<unknown> {
     "strokes" in node
   ) {
     (node as GeometryMixin).strokes = toPaints(props.stroke);
+  } else if (props.strokes === undefined && "strokes" in node && props.stroke !== undefined && !isRgbObject(props.stroke)) {
+    applyNonHexColor(node as SceneNode, "stroke", props.stroke, ctx);
   }
   if (typeof props.strokeWeight === "number" && "strokeWeight" in node) {
     (node as MinimalStrokesMixin).strokeWeight = props.strokeWeight;
@@ -128,37 +135,6 @@ export async function modify(ctx: HandlerContext): Promise<unknown> {
     (node as VectorNode).vectorPaths = props.vectorPaths as VectorPaths;
   }
 
-  // Token bindings, LAST — they have to land on the final paints and layout,
-  // the same order create uses.
-  //
-  // `tokens` was on the creation-only list until somebody pointed out it sits
-  // on the wrong side of the line: a binding is not a fact about a node's
-  // birth, it is a live property, and re-binding EXISTING nodes is exactly
-  // what a token migration is. Without it that job went through applyVariable
-  // one field at a time — nine calls a node for a fill, four corner radii and
-  // four paddings — which is not merely tedious: each call is its own
-  // round-trip, so a partial failure leaves a node half-migrated with nothing
-  // saying which half.
-  //
-  // A name that does not resolve throws BEFORE anything is bound, so a typo
-  // cannot leave a node partly rebound.
-  const tokenSpec = props.tokens;
-  if (tokenSpec && typeof tokenSpec === "object" && !Array.isArray(tokenSpec)) {
-    const wanted: Array<{ field: string; variable: Variable }> = [];
-    for (const [field, raw] of Object.entries(tokenSpec as Record<string, unknown>)) {
-      const tokenName = String(raw).replace(/^\$/, "");
-      const variable = await findVariableByName(tokenName);
-      if (!variable) {
-        throw err(
-          ErrorCode.INVALID_PARAMS,
-          `No variable named "${tokenName}" (for field "${field}"). Nothing was bound.`,
-          "Check the token name with figma_read get_variables, or create it first.",
-        );
-      }
-      for (const f of expandBindableField(field)) wanted.push({ field: f, variable });
-    }
-    for (const b of wanted) bindVariableToField(node, b.field, b.variable);
-  }
   if (typeof props.opacity === "number" && "opacity" in node) {
     (node as BlendMixin).opacity = props.opacity;
   }
@@ -185,18 +161,12 @@ export async function modify(ctx: HandlerContext): Promise<unknown> {
 
   // Auto-layout props.
   if ("layoutMode" in node) {
-    applyLayoutProps(node as FrameNode, props);
-  } else {
-    // A rectangle/text/vector inside an auto-layout frame still takes
-    // layoutAlign/layoutGrow; the frame-only path above never reached them,
-    // so modify(rect, {layoutAlign:"STRETCH"}) returned ok and changed nothing.
-    if ("layoutAlign" in node && typeof props.layoutAlign === "string") {
-      (node as LayoutMixin).layoutAlign = props.layoutAlign as LayoutMixin["layoutAlign"];
-    }
-    if ("layoutGrow" in node && typeof props.layoutGrow === "number") {
-      (node as LayoutMixin).layoutGrow = props.layoutGrow;
-    }
+    applyLayoutProps(node as FrameNode, props, ctx);
   }
+  // layoutAlign/layoutGrow for ANY node in an auto-layout parent (with the
+  // STRETCH-on-a-hugging-frame fix), then FILL / HUG / ABSOLUTE / min-max /
+  // constraints — the same helpers create() uses.
+  applyChildLayoutProps(node, props, node.parent);
 
   // Geometry.
   if (
@@ -219,6 +189,50 @@ export async function modify(ctx: HandlerContext): Promise<unknown> {
       Math.max(0.01, h),
     );
   }
+
+  // Token bindings, LAST — they have to land on the final paints and layout,
+  // the same order create uses.
+  //
+  // `tokens` was on the creation-only list until somebody pointed out it sits
+  // on the wrong side of the line: a binding is not a fact about a node's
+  // birth, it is a live property, and re-binding EXISTING nodes is exactly
+  // what a token migration is. Without it that job went through applyVariable
+  // one field at a time — nine calls a node for a fill, four corner radii and
+  // four paddings — which is not merely tedious: each call is its own
+  // round-trip, so a partial failure leaves a node half-migrated with nothing
+  // saying which half.
+  //
+  // A name that does not resolve throws BEFORE anything is bound, so a typo
+  // cannot leave a node partly rebound.
+  //
+  // `fill: "$color/primary"` / `stroke: "$…"` are the spellings create()
+  // teaches; modify() used to return ok and change nothing for them.
+  const tokenSpec: Record<string, unknown> = {
+    ...(typeof props.fill === "string" && props.fill.startsWith("$") ? { fills: props.fill } : {}),
+    ...(typeof props.stroke === "string" && props.stroke.startsWith("$") ? { strokes: props.stroke } : {}),
+    ...(props.tokens && typeof props.tokens === "object" && !Array.isArray(props.tokens)
+      ? (props.tokens as Record<string, unknown>)
+      : {}),
+  };
+  if (Object.keys(tokenSpec).length > 0) {
+    const wanted: Array<{ field: string; variable: Variable }> = [];
+    for (const [field, raw] of Object.entries(tokenSpec)) {
+      const tokenName = String(raw).replace(/^\$/, "");
+      const variable = await findVariableByName(tokenName);
+      if (!variable) {
+        throw err(
+          ErrorCode.INVALID_PARAMS,
+          `No variable named "${tokenName}" (for field "${field}"). Nothing was bound.`,
+          "Check the token name with figma_read get_variables, or create it first.",
+        );
+      }
+      for (const f of expandBindableField(field)) wanted.push({ field: f, variable });
+    }
+    for (const b of wanted) bindVariableToField(node, b.field, b.variable);
+  }
+  // After resize: a resize flips FILL/HUG to FIXED, so an explicit sizing
+  // asked for in the same call has to land after it.
+  applySizingProps(node as SceneNode, props, node.parent, (m) => ctx.warn(m));
 
   // Re-apply text sizing after any potential reparent quirk.
   if (node.type === "TEXT" && typeof props.textAutoResize === "string") {
@@ -306,7 +320,7 @@ async function modifyText(
   applyTextAlign(node, props);
 }
 
-function applyLayoutProps(node: FrameNode, props: Record<string, unknown>): void {
+function applyLayoutProps(node: FrameNode, props: Record<string, unknown>, ctx: HandlerContext): void {
   const mode =
     typeof props.layoutMode === "string"
       ? props.layoutMode.toUpperCase()
@@ -327,10 +341,16 @@ function applyLayoutProps(node: FrameNode, props: Record<string, unknown>): void
   // means anything once the frame wraps, which is why it is applied after.
   if (typeof props.layoutWrap === "string") {
     const wrap = props.layoutWrap.toUpperCase();
-    if (wrap === "WRAP" || wrap === "NO_WRAP") node.layoutWrap = wrap;
+    if (wrap === "WRAP" || wrap === "NO_WRAP") {
+      // Figma throws on WRAP outside a HORIZONTAL layout — halfway through a
+      // modify whose earlier props had already landed.
+      if (node.layoutMode === "HORIZONTAL") node.layoutWrap = wrap;
+      else ctx.warn(`layoutWrap is only valid on a HORIZONTAL auto-layout; ignored on this ${node.layoutMode} frame.`);
+    }
   }
-  if (typeof props.counterAxisSpacing === "number" && node.layoutWrap === "WRAP") {
-    node.counterAxisSpacing = props.counterAxisSpacing;
+  if (typeof props.counterAxisSpacing === "number") {
+    if (node.layoutWrap === "WRAP") node.counterAxisSpacing = props.counterAxisSpacing;
+    else ctx.warn("counterAxisSpacing needs layoutWrap:\"WRAP\"; ignored.");
   }
   if (typeof props.counterAxisSizingMode === "string") {
     node.counterAxisSizingMode = props.counterAxisSizingMode as "FIXED" | "AUTO";
@@ -349,15 +369,6 @@ function applyLayoutProps(node: FrameNode, props: Record<string, unknown>): void
       | "CENTER"
       | "BASELINE";
   }
-  if (typeof props.layoutAlign === "string") {
-    node.layoutAlign = props.layoutAlign as
-      | "MIN"
-      | "CENTER"
-      | "MAX"
-      | "STRETCH"
-      | "INHERIT";
-  }
-  if (typeof props.layoutGrow === "number") node.layoutGrow = props.layoutGrow;
 }
 
 function applyCornerRadii(

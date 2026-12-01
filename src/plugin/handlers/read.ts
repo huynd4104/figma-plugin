@@ -2,9 +2,11 @@
 import { HandlerContext, requireNode, findNode } from "../context.js";
 import {
   serializeNode,
-  serializeTree,
   normalizeDetail,
+  newRefCollector,
+  resolveRefs,
   Detail,
+  type RefCollector,
   type SerializedNode,
 } from "../serialize.js";
 import { availableFonts } from "../fonts.js";
@@ -38,12 +40,32 @@ export async function getDocumentInfo(): Promise<unknown> {
   };
 }
 
+/** full/design reads resolve instance → main component and style/variable names. */
+function wantsRefs(detail: Detail): boolean {
+  return detail === "full" || detail === "design";
+}
+
+/** Attach the resolved `refs` dictionary (when there is anything to say). */
+async function withRefs<T extends Record<string, unknown>>(
+  out: T,
+  trees: unknown[],
+  refs: RefCollector | undefined,
+): Promise<T> {
+  if (!refs) return out;
+  const resolved = await resolveRefs(trees, refs);
+  if (resolved) (out as Record<string, unknown>).refs = resolved;
+  return out;
+}
+
 export async function getSelection(ctx: HandlerContext): Promise<unknown> {
   const detail = normalizeDetail(ctx.params.detail);
-  return {
-    selection: figma.currentPage.selection.map((n) => serializeNode(n, detail)),
-  };
+  const refs = wantsRefs(detail) ? newRefCollector() : undefined;
+  const selection = figma.currentPage.selection.map((n) => serializeNode(n, detail, refs));
+  return withRefs({ selection }, selection, refs);
 }
+
+/** read_selection's node budget — the same one get_design_context keeps. */
+const READ_SELECTION_MAX_NODES = 3000;
 
 /**
  * read_selection: the selection-first editing entry point. Deep-reads every
@@ -58,11 +80,34 @@ export async function readSelection(ctx: HandlerContext): Promise<unknown> {
   if (sel.length === 0) {
     return { count: 0, nodes: [], hint: "Select node(s) in Figma first." };
   }
-  return {
-    count: sel.length,
-    nodes: sel.map((n) => serializeTree(n, detail, depth)),
-  };
+  // Uncapped, a selected section of 40 screens was tens of thousands of nodes
+  // at full detail. The budget is shared across the selection.
+  const maxNodes =
+    typeof p.maxNodes === "number" && p.maxNodes > 0 ? Math.floor(p.maxNodes) : READ_SELECTION_MAX_NODES;
+  const refs = wantsRefs(detail) ? newRefCollector() : undefined;
+  const nodes: SerializedNode[] = [];
+  let used = 0;
+  let truncated = false;
+  for (const n of sel) {
+    const budget = Math.max(1, maxNodes - used);
+    const r = serializeTreeCapped(n, detail, depth, budget, refs);
+    nodes.push(r.tree);
+    used += r.count;
+    truncated = truncated || r.truncated;
+  }
+  return withRefs(
+    {
+      count: sel.length,
+      nodes,
+      ...(truncated ? { truncated: true, nodeCount: used, truncatedHint: TRUNCATED_HINT(used) } : {}),
+    },
+    nodes,
+    refs,
+  );
 }
+
+const TRUNCATED_HINT = (count: number): string =>
+  `Stopped at ${count} nodes (maxNodes). Nodes marked childrenTruncated have children that were not included — read one of them by nodeId, lower depth, or raise maxNodes.`;
 
 export async function getDesignContext(ctx: HandlerContext): Promise<unknown> {
   const p = ctx.params;
@@ -92,14 +137,17 @@ export async function getDesignContext(ctx: HandlerContext): Promise<unknown> {
   }
   const maxNodes =
     typeof p.maxNodes === "number" && p.maxNodes > 0 ? Math.floor(p.maxNodes) : DESIGN_CONTEXT_MAX_NODES;
-  const { tree, count, truncated } = serializeTreeCapped(root, detail, maxDepth, maxNodes);
-  return {
+  const refs = wantsRefs(detail) ? newRefCollector() : undefined;
+  const { tree, count, truncated } = serializeTreeCapped(root, detail, maxDepth, maxNodes, refs);
+  const parentLayout = scoped ? parentLayoutContext(root) : undefined;
+  return withRefs({
     tree,
+    ...(parentLayout ? { parentLayout } : {}),
     ...(truncated
       ? {
           truncated: true,
           nodeCount: count,
-          truncatedHint: `Stopped at ${count} nodes (maxNodes). The outline is complete down to the depth where it stopped; read one subtree with a nodeId, lower depth, or raise maxNodes.`,
+          truncatedHint: TRUNCATED_HINT(count),
         }
       : {}),
     ...(scoped
@@ -107,7 +155,33 @@ export async function getDesignContext(ctx: HandlerContext): Promise<unknown> {
       : {
           hint: "Whole-page read (sparse). Pass a nodeId to deep-read one subtree, or detail:'compact'|'full' for more per-node data.",
         }),
+  }, [tree], refs);
+}
+
+/**
+ * The auto-layout the read root sits in. A targeted read of one card says
+ * `layoutSizingHorizontal: "FILL"`, which means nothing without knowing the
+ * parent is a vertical stack with 24px padding — the code for the card
+ * depends on its container.
+ */
+function parentLayoutContext(node: BaseNode): Record<string, unknown> | undefined {
+  const parent = node.parent as (BaseNode & Partial<FrameNode>) | null;
+  if (!parent || !("layoutMode" in parent) || parent.layoutMode === "NONE" || parent.layoutMode === undefined) {
+    return undefined;
+  }
+  const out: Record<string, unknown> = {
+    id: parent.id,
+    name: parent.name,
+    layoutMode: parent.layoutMode,
+    itemSpacing: parent.itemSpacing,
+    padding: { l: parent.paddingLeft, r: parent.paddingRight, t: parent.paddingTop, b: parent.paddingBottom },
   };
+  if (parent.primaryAxisAlignItems && parent.primaryAxisAlignItems !== "MIN") out.primaryAxisAlignItems = parent.primaryAxisAlignItems;
+  if (parent.counterAxisAlignItems && parent.counterAxisAlignItems !== "MIN") out.counterAxisAlignItems = parent.counterAxisAlignItems;
+  if (parent.layoutWrap === "WRAP") out.layoutWrap = "WRAP";
+  if (typeof parent.width === "number") out.w = r2(parent.width);
+  if (typeof parent.height === "number") out.h = r2(parent.height);
+  return out;
 }
 
 /**
@@ -121,8 +195,9 @@ export function serializeTreeCapped(
   detail: Detail,
   maxDepth: number,
   maxNodes: number,
+  refs?: RefCollector,
 ): { tree: SerializedNode; count: number; truncated: boolean } {
-  const tree = serializeNode(root, detail);
+  const tree = serializeNode(root, detail, refs);
   let count = 1;
   let truncated = false;
   const queue: Array<{ node: BaseNode; depth: number; out: SerializedNode }> = [
@@ -134,20 +209,31 @@ export function serializeTreeCapped(
     if (!("children" in item.node)) continue;
     const kids = (item.node as ChildrenMixin).children;
     if (kids.length === 0) continue;
+    let take = kids.length;
     if (count + kids.length > maxNodes) {
-      // All of a node's children or none of them: half a child list reads as
-      // the whole list, and that is worse than a list marked missing.
       truncated = true;
+      // All of a node's children or none of them: half a child list reads as
+      // the whole list. The one exception is the ROOT — a page with more
+      // top-level frames than the budget otherwise came back as a bare page
+      // node, and re-reading it by id gave the same nothing. Its partial list
+      // is marked with how many were shown, so it cannot be mistaken for all.
+      if (head !== 0) {
+        (item.out as Record<string, unknown>).childrenTruncated = kids.length;
+        continue;
+      }
+      take = Math.max(0, maxNodes - count);
       (item.out as Record<string, unknown>).childrenTruncated = kids.length;
-      continue;
+      (item.out as Record<string, unknown>).childrenShown = take;
+      if (take === 0) continue;
     }
     const childOut: SerializedNode[] = [];
-    for (const kid of kids) {
-      const so = serializeNode(kid, detail);
+    for (let i = 0; i < take; i++) {
+      const kid = kids[i]!;
+      const so = serializeNode(kid, detail, refs);
       childOut.push(so);
       queue.push({ node: kid, depth: item.depth + 1, out: so });
     }
-    count += kids.length;
+    count += take;
     item.out.children = childOut;
   }
   return { tree, count, truncated };
@@ -159,14 +245,17 @@ export async function getNode(ctx: HandlerContext): Promise<unknown> {
   // (`normalizeDetail` alone lands on "compact" — it never returns falsy, so
   // the old `|| "full"` could never fire.)
   const detail = normalizeDetail(ctx.params.detail ?? "full");
-  const out: Record<string, unknown> = { node: serializeNode(node, detail) };
+  const refs = wantsRefs(detail) ? newRefCollector() : undefined;
+  const out: Record<string, unknown> = { node: serializeNode(node, detail, refs) };
   // figma.getChildren() forwards get_node with includeChildren:true.
   if (ctx.params.includeChildren === true && "children" in node) {
     out.children = (node as ChildrenMixin).children.map((c) =>
-      serializeNode(c, detail),
+      serializeNode(c, detail, refs),
     );
   }
-  return out;
+  const parentLayout = parentLayoutContext(node);
+  if (parentLayout && detail !== "sparse" && detail !== "compact") out.parentLayout = parentLayout;
+  return withRefs(out, [out.node, out.children], refs);
 }
 
 export async function getNodes(ctx: HandlerContext): Promise<unknown> {
@@ -174,16 +263,17 @@ export async function getNodes(ctx: HandlerContext): Promise<unknown> {
     ? ctx.params.nodeIds
     : [];
   const detail = normalizeDetail(ctx.params.detail);
+  const refs = wantsRefs(detail) ? newRefCollector() : undefined;
   const nodes: unknown[] = [];
   for (const id of ids) {
     const n = await findNode(id);
     // A PAGE id resolves while the page is still unloaded — serializing it
     // reads .children, which throws under documentAccess:"dynamic-page".
     if (n && n.type === "PAGE") await (n as PageNode).loadAsync?.();
-    if (n) nodes.push(serializeNode(n, detail));
+    if (n) nodes.push(serializeNode(n, detail, refs));
     else nodes.push({ id, missing: true });
   }
-  return { nodes };
+  return withRefs({ nodes }, nodes, refs);
 }
 
 export async function searchNodes(ctx: HandlerContext): Promise<unknown> {
@@ -227,7 +317,10 @@ export async function searchNodes(ctx: HandlerContext): Promise<unknown> {
     : scope.findAll();
   let matched = 0;
   let truncated = false;
+  let seen = 0;
   for (const n of all) {
+    // A whole-page walk of a large file: progress keeps the bridge timer alive.
+    if (++seen % 2000 === 0) ctx.progress(seen, all.length, "searching");
     if (nameQuery) {
       const inName = n.name.toLowerCase().includes(nameQuery);
       const inText =

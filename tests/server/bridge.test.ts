@@ -870,7 +870,10 @@ describe("queued ops do not outlive their caller", () => {
 
 describe("the one-time pairing notice", () => {
   it("is not spent on an op that never answered", async () => {
-    const { bridge, port } = await newBridge();
+    // This fake answers later ops while the first never answers — a real
+    // plugin runs one request at a time, so the timed-out op's slot is held
+    // (ZOMBIE_HOLD_MS) until it answers. Short hold here: never answers.
+    const { bridge, port } = await newBridge({ zombieHoldMs: 20 });
     bridge.setSessionsProvider(() => [{ id: "s-agent1", writeCount: 0, lastUsedMs: 0 }]);
     const pA = new FakePlugin();
     const pB = new FakePlugin();
@@ -893,5 +896,41 @@ describe("the one-time pairing notice", () => {
     expect(next.warnings?.join(" ")).toMatch(/bound this session to channel "chan-b"/);
     const after = await bridge.dispatch("get_selection", {}, { sessionId: "s-agent1", timeoutMs: 1000 });
     expect(after.warnings ?? []).toHaveLength(0);
+  });
+});
+
+describe("a timed-out op keeps its window busy until the plugin is free (review 2026-12-01)", () => {
+  it("does not send the next op while the plugin is still running the timed-out one; the late answer frees it", async () => {
+    const { bridge, port } = await newBridge({ zombieHoldMs: 5000 });
+    const received: BridgeRequest[] = [];
+    const p = new FakePlugin();
+    p.onRequest = (req) => received.push(req);
+    await p.connect(port);
+
+    await expect(bridge.dispatch("create", { type: "FRAME" }, { timeoutMs: 40 })).rejects.toMatchObject({ code: "PLUGIN_TIMEOUT" });
+    const second = bridge.dispatch("get_selection", {}, { timeoutMs: 2000 });
+    await delay(60);
+    // Before: the second op was on the wire at once, its clock running while
+    // it waited behind the first inside the plugin.
+    expect(received.map((r) => r.op)).toEqual(["create"]);
+
+    p.respond(received[0]!.id, { ok: true, result: { id: "1:1" } }); // the late answer
+    await delay(30);
+    expect(received.map((r) => r.op)).toEqual(["create", "get_selection"]);
+    p.respond(received[1]!.id, { ok: true, result: { selection: [] } });
+    expect((await second).ok).toBe(true);
+  });
+
+  it("a plugin that never answers frees the slot after the hold cap", async () => {
+    const { bridge, port } = await newBridge({ zombieHoldMs: 50 });
+    const received: BridgeRequest[] = [];
+    const p = new FakePlugin();
+    p.onRequest = (req) => {
+      received.push(req);
+      if (received.length > 1) p.respond(req.id, { ok: true, result: {} });
+    };
+    await p.connect(port);
+    await expect(bridge.dispatch("get_selection", {}, { timeoutMs: 30 })).rejects.toMatchObject({ code: "PLUGIN_TIMEOUT" });
+    expect((await bridge.dispatch("get_selection", {}, { timeoutMs: 2000 })).ok).toBe(true);
   });
 });

@@ -449,4 +449,6 @@ export interface LeaderInfo {
   pid: number;
   startedAt: number;
   version: string;
+  /** Build stamp of the leader's dist (absent from leaders built before 2026-12). */
+  build?: string;
 }

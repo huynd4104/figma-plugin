@@ -33,7 +33,7 @@ import { randomBytes } from "node:crypto";
 import { Bridge } from "./bridge.js";
 import { DEFAULT_PORT, PORT_RANGE, READ_OPERATIONS, type LeaderInfo } from "../shared/protocol.js";
 import { baseDir, leaderFilePath, leaderFilePathFor } from "./paths.js";
-import { VERSION } from "./version.js";
+import { BUILD, VERSION } from "./version.js";
 import { ErrorCode, OpError, toBridgeError } from "./errors.js";
 import { Follower, LeaderUnreachable, pidAlive } from "./follower.js";
 
@@ -186,13 +186,15 @@ export class Coordinator {
       const bridge = new Bridge({
         // The /rpc forward path: a follower forwarded an op → leader runs it
         // through the SAME validate+dispatch choke point as its own calls.
-        onRpc: (op, params, sessionId, channel) => this.deps.runValidated(op, params, sessionId, channel),
+        // The fifth argument is the forwarded call's abandon signal: dropping it
+        // meant a follower's cancelled write kept running on the leader.
+        onRpc: (op, params, sessionId, channel, signal) => this.deps.runValidated(op, params, sessionId, channel, signal),
         onRestToken: (token, channel, meta) => this.deps.onRestToken?.(token, channel, meta),
         onAiKeys: (keys, savedAt, savedAtBy) => this.deps.onAiKeys?.(keys, savedAt, savedAtBy),
       });
       try {
         const bound = await bridge.listen(port, token);
-        const info: LeaderInfo = { port: bound, token, pid: process.pid, startedAt: Date.now(), version: VERSION };
+        const info: LeaderInfo = { port: bound, token, pid: process.pid, startedAt: Date.now(), version: VERSION, build: BUILD };
         // Commit role state only AFTER the post-bind steps succeed — a throw
         // here used to leave role:"leader" bound to a bridge the catch then
         // closed, parking every later op in the unrouted queue forever.
@@ -311,6 +313,17 @@ export class Coordinator {
       // won, to the new leader if someone else did. A refused connection
       // never reached anyone, so any op may go again; a reset one may have
       // started on the dead leader, so only reads are repeated.
+      // The op passed THIS process's validation, so a leader that calls it
+      // unknown is running an older build. Its own error lists ~90 op names
+      // and never says the leader is stale — the one thing worth knowing.
+      if (err instanceof OpError && err.code === ErrorCode.UNSUPPORTED_OPERATION && this.follower) {
+        const li = this.follower.info;
+        throw new OpError(
+          ErrorCode.UNSUPPORTED_OPERATION,
+          `The leader MCP server (pid ${li.pid}, port ${li.port}, build ${li.build ?? "older than 2026-12"}) does not know "${op}" — it runs an older build than this process (build ${BUILD}).`,
+          `Restart that server so a current build leads: close the MCP session that started pid ${li.pid} (or end that process); this process takes over on its own within seconds. Then re-run the plugin if figma_status says it is stale too.`,
+        );
+      }
       if (err instanceof LeaderUnreachable && this.follower && !this.closed) {
         await this.takeover(this.follower.info.port);
         if (err.kind === "refused" || REPEATABLE_FORWARDS.has(op)) {

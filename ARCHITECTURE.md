@@ -224,7 +224,7 @@ Single module imported by both server and plugin build:
 
 ## Timeouts
 
-Single table in `src/shared/protocol.ts` (`OP_TIMEOUTS`): default 30 s; `screenshot`/`export_node` 90 s; `batch` = 30 s per chunk (progress resets). vm timeout = sum-of-op budget capped at 120 s — the vm must never fire before an in-flight bridge op (inverse of the figma-ui-mcp bug).
+Single table in `src/shared/protocol.ts` (`OP_TIMEOUTS`): default 30 s; `screenshot`/`export_node` 90 s; `batch` = the sum of its items' budgets per chunk (progress resets it). The `figma_write` vm budget is a flat 120 s (+3 s grace), so a single call cannot outlast it however its ops stream — long work is split across calls, and the termination hint says what may have landed. A timed-out op keeps its channel's in-flight slot until the plugin's late answer (or 60 s): the plugin runs one request at a time and is not cancelled, so the next op is not put on the wire behind it.
 
 ## Repo layout
 

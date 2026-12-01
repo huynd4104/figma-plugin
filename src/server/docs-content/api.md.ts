@@ -265,9 +265,17 @@ These change existing nodes rather than drawing new ones. See the
   one subtree, or detail:"compact"/"full" for more per-node data. Capped at
   \`maxNodes\` (3000) — \`truncated: true\` means read a subtree instead.
   \`scanNodesByTypes(types, {limit?})\` returns 200 by default (\`hasMore\`).
-- \`readSelection({ detail?, depth? })\` — deep read of the CURRENT selection in
-  one call (ids, types, bounds, text, fills). The entry point for editing what
-  the user picked: readSelection → modify → layoutAudit.
+- \`readSelection({ detail?, depth?, maxNodes? })\` — deep read of the CURRENT
+  selection in one call (ids, types, bounds, text, fills; capped at 3000
+  nodes). The entry point for editing what the user picked: readSelection →
+  modify → layoutAudit.
+- For CODE from a design, read at \`detail: "full"\` (get_node / readSelection
+  default) or \`"design"\`: it carries justify/align/wrap, FILL/HUG sizing,
+  ABSOLUTE children, min/max, stroke weight/align/dash, per-corner radii,
+  rotation, the whole text with typography and style runs (\`segments\`),
+  \`mainComponent\` on instances, \`parentLayout\` of the read root, and a
+  \`refs\` dictionary naming every style and variable id used (with the
+  variable's web code syntax when set). export_node SVG returns the markup.
 - \`getStyles()\`, \`getVariables()\`, \`getComponents({detail:"design"})\`,
   \`getComponent(componentId)\`, \`getDesignSystemKit({depth?})\`, \`getFonts(families)\`.
 - \`generateDesignMd(...)\` → \`{ markdown, fingerprint, extraction }\`. The
@@ -350,9 +358,17 @@ If it is not valid, ask the USER to paste a PAT into the plugin panel
      clients that are not Claude.
   2. Raster image, and the user's client also has the official Figma MCP
      connector with an image tool (paid Figma seat): use that — it bills the
-     user's Figma AI credits, no key needed.
-  3. Otherwise (Figma Starter, no connector, or it refused):
-     \`generateImage\` with the user's own key (BYOK).
+     user's Figma AI credits, no key needed. Recipe:
+     a. generate into a scratch file of the connector (create one once,
+        reuse it for every image) so the working file stays clean;
+     b. get the image's asset URL with the connector's asset-download tool;
+     c. place it here: \`loadImage({ imageUrl }, { parentId, x, y, w, h,
+        name })\` — the server downloads it, no base64 in chat.
+     Batch several images in one figma_write loop; with many, stop well
+     inside the 120 s call budget and resume in the next call.
+  3. Otherwise (Figma Starter, no connector, or it refused — e.g. out of
+     credits): \`generateImage\` with the user's own key (BYOK). An image
+     already on disk: \`loadImage({ filePath })\`, never a local web server.
 - \`generateImage(prompt, { provider?: "openai"|"gemini"|"flux", size?,
   transparent?, parentId, x, y, w, h })\` — \`transparent: true\` = the model cuts
   the subject out (OpenAI only), \`generateSvg(prompt, { width?, height?, style?, parentId })\`

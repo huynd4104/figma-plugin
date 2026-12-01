@@ -125,6 +125,17 @@ const MAX_QUEUE = 100;
  * global.
  */
 const MAX_IN_FLIGHT = 1;
+/**
+ * How long a timed-out op keeps its channel's in-flight slot while the plugin
+ * may still be running it. The plugin executes one request at a time and is
+ * not cancelled by a server timeout, so freeing the slot at once put the next
+ * op on the wire behind it: that op's clock ran while it waited inside the
+ * plugin, it timed out without starting ("may well have completed"), and so
+ * on down the queue — each "timed-out" write then landing after the agent had
+ * moved on. The late answer releases the slot; this cap releases it anyway
+ * when no answer comes (a hung or reloaded plugin).
+ */
+const ZOMBIE_HOLD_MS = 60_000;
 
 /**
  * WS upgrade Origin allowlist (CSWSH guard). Browsers always send an Origin
@@ -275,6 +286,8 @@ export interface BridgeOptions {
   livenessProbeMs?: number;
   /** ms an op waits for a window that disconnected (default RECONNECT_GRACE_MS). */
   reconnectGraceMs?: number;
+  /** ms a timed-out op keeps its channel busy awaiting the late answer (default ZOMBIE_HOLD_MS). */
+  zombieHoldMs?: number;
 }
 
 /**
@@ -296,7 +309,25 @@ class PluginConnection {
     public info: PluginInfo,
     /** Secret required to replace this connection on reconnect. */
     public readonly resumeToken: string,
+    private readonly zombieHoldMs: number = ZOMBIE_HOLD_MS,
   ) {}
+
+  /** Timed-out ops that may still be running in the plugin (see ZOMBIE_HOLD_MS). */
+  private readonly zombies = new Map<string, NodeJS.Timeout>();
+
+  private releaseZombie(id: string): void {
+    const t = this.zombies.get(id);
+    if (t === undefined) return;
+    clearTimeout(t);
+    this.zombies.delete(id);
+    if (this.inFlight > 0) this.inFlight--;
+    this.drainQueue();
+  }
+
+  private clearZombies(): void {
+    for (const t of this.zombies.values()) clearTimeout(t);
+    this.zombies.clear();
+  }
 
   get open(): boolean {
     return this.ws.readyState === WebSocket.OPEN;
@@ -345,6 +376,11 @@ class PluginConnection {
   onResponse(res: BridgeResponse): void {
     const pending = this.pending.get(res.id);
     if (!pending) {
+      // Late FINAL answer of an op that timed out here: the plugin is free
+      // now, so its slot is too. (Its progress pings change nothing.)
+      if (this.zombies.has(res.id) && !(res.progress && res.error === undefined && !hasResult(res))) {
+        this.releaseZombie(res.id);
+      }
       return; // late response for an already-settled request
     }
 
@@ -375,8 +411,13 @@ class PluginConnection {
     const t = setTimeout(() => {
       const pending = this.pending.get(id);
       if (!pending) return;
-      this.settle(id);
-      queueMicrotask(() => this.drainQueue()); // after the reject below
+      // Forget the request but KEEP its in-flight slot until the plugin's late
+      // answer (or the hold cap): the plugin is still busy with it.
+      clearTimeout(pending.timer);
+      this.pending.delete(id);
+      const hold = setTimeout(() => this.releaseZombie(id), this.zombieHoldMs);
+      hold.unref?.();
+      this.zombies.set(id, hold);
       pending.reject(
         new OpError(
           ErrorCode.PLUGIN_TIMEOUT,
@@ -426,6 +467,7 @@ class PluginConnection {
       out.push(p);
     }
     this.inFlight = 0;
+    this.clearZombies();
     return out;
   }
 
@@ -454,6 +496,7 @@ class PluginConnection {
     this.pending.clear();
     this.queue.length = 0;
     this.inFlight = 0;
+    this.clearZombies();
     for (const p of all) {
       clearTimeout(p.timer);
       p.reject(err);
@@ -529,12 +572,14 @@ export class Bridge {
   private readonly maxPayloadBytes: number;
   private readonly livenessProbeMs: number;
   private readonly reconnectGraceMs: number;
+  private readonly zombieHoldMs: number;
 
   constructor(private readonly handlers: BridgeHandlers = {}, opts: BridgeOptions = {}) {
     this.helloTimeoutMs = opts.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS;
     this.maxPayloadBytes = opts.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD;
     this.livenessProbeMs = opts.livenessProbeMs ?? DEFAULT_LIVENESS_PROBE_MS;
     this.reconnectGraceMs = opts.reconnectGraceMs ?? RECONNECT_GRACE_MS;
+    this.zombieHoldMs = opts.zombieHoldMs ?? ZOMBIE_HOLD_MS;
   }
 
   /** What a window joining now is told about the REST token (rest_status). */
@@ -988,7 +1033,7 @@ export class Bridge {
       connectedAt: Date.now(),
     };
 
-    const conn = new PluginConnection(channel, client, info, resumeToken);
+    const conn = new PluginConnection(channel, client, info, resumeToken, this.zombieHoldMs);
     this.channels.set(channel, conn);
     this.bySocket.set(client, conn);
     this.gone.delete(channel);

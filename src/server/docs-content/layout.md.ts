@@ -48,7 +48,15 @@ visible.
   \`counterAxisSizingMode: FIXED\` (no overflow) unless you override it.
 - Use \`primaryAxisSizingMode\`/\`counterAxisSizingMode\` = \`"AUTO"\` (hug) or
   \`"FIXED"\` deliberately; \`layoutAlign:"STRETCH"\` makes a child fill the cross
-  axis.
+  axis. An explicit \`w\`/\`h\` on an auto-layout frame is kept (FIXED on that
+  axis unless you pass its sizing mode).
+- Child sizing, on create AND modify: \`layoutSizingHorizontal\` /
+  \`layoutSizingVertical\` = \`"FILL"\` (fill the parent — needs an auto-layout
+  parent), \`"HUG"\` (the node must be an auto-layout frame or TEXT) or
+  \`"FIXED"\`. \`layoutPositioning:"ABSOLUTE"\` + \`x\`/\`y\` takes a child out of
+  the flow (a badge on a card corner). \`minWidth\`/\`maxWidth\`/\`minHeight\`/
+  \`maxHeight\`, and \`constraints: {horizontal, vertical}\` for children of plain
+  frames. A value Figma would reject there is skipped with a warning.
 
 ## padding
 \`padding: 16\`, \`padding: {left: 16, ...}\`, or the Figma-native flat fields

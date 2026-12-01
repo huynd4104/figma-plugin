@@ -456,12 +456,27 @@ export async function restFor(ctx: ToolContext): Promise<{ client: RestClient; d
   return { client, download };
 }
 
-/** The open window whose file the link names, if any. */
+type ListedWindow = { channel?: string; plugin?: { fileName?: string; fileKey?: string | null }; fileName?: string; fileKey?: string | null };
+
+function listedWindows(channels: unknown): ListedWindow[] {
+  return (Array.isArray(channels) ? channels : (channels as { channels?: unknown[] } | null)?.channels ?? []) as ListedWindow[];
+}
+
+/**
+ * The open window whose file the link names, if any. By the window's own
+ * fileKey first: matching by NAME read the other file's node whenever two
+ * open files shared a name ("Untitled", a team's duplicated file) — and node
+ * ids collide across files often enough that the answer looked right. A name
+ * is only trusted for a window that reports no key at all.
+ */
 function windowFor(link: FigmaLink, channels: unknown, name?: string): string | undefined {
-  const list = (Array.isArray(channels) ? channels : (channels as { channels?: unknown[] } | null)?.channels ?? []) as Array<{ channel?: string; plugin?: { fileName?: string }; fileName?: string }>;
+  const list = listedWindows(channels);
+  const keyOf = (c: ListedWindow) => c.plugin?.fileKey ?? c.fileKey ?? null;
+  const byKey = list.find((c) => keyOf(c) === link.fileKey);
+  if (byKey) return byKey.channel;
   const want = fileNameKey(name ?? link.slug ?? "");
   if (!want) return undefined;
-  return list.find((c) => fileNameKey(c.plugin?.fileName ?? c.fileName ?? "") === want)?.channel;
+  return list.find((c) => !keyOf(c) && fileNameKey(c.plugin?.fileName ?? c.fileName ?? "") === want)?.channel;
 }
 
 async function readViaLink(
@@ -477,6 +492,13 @@ async function readViaLink(
       ErrorCode.INVALID_PARAMS,
       "`url` is not a Figma link.",
       "Pass the link from Figma's right-click → Copy link to selection, e.g. https://www.figma.com/design/<fileKey>/<name>?node-id=12-345.",
+    );
+  }
+  if (link.invalidNodeId !== undefined && !link.nodeId) {
+    throw new OpError(
+      ErrorCode.INVALID_PARAMS,
+      `The link's node-id ${JSON.stringify(link.invalidNodeId)} is not a node id.`,
+      "Copy the link again from Figma (right-click the layer → Copy link to selection); a node-id looks like 12-345. Drop node-id to read the whole file.",
     );
   }
   if (link.nodeId) {
@@ -496,16 +518,20 @@ async function readViaLink(
     }
     return { done: true, result: await restReadIndexed(ctx, op, params, link.fileKey, rest) };
   }
-  // A link without the name slug can still be matched by asking REST for the name.
+  const listed = await ctx.runValidated("list_channels", {}).catch(() => []);
+  // A link without the name slug can still be matched by asking REST for the
+  // name — but only when no window already reports this file's key: that
+  // lookup is a Tier-1 request, and on a Starter token it can be the one that
+  // gets a 429 while the file is open right here.
   let name = link.slug;
-  if (!name && rest) {
+  if (!name && rest && !windowFor(link, listed)) {
     try {
       name = ((await restRead("get_document_info", {}, link.fileKey, rest)) as { fileName?: string }).fileName;
     } catch {
       /* fall through to REST reads below, which report properly */
     }
   }
-  let channel = windowFor(link, await ctx.runValidated("list_channels", {}).catch(() => []), name);
+  let channel = windowFor(link, listed, name);
   // No token to fall back on: the window may simply be reconnecting (a server
   // restart, a plugin reload) — give it the same grace a file-hinted op gets
   // instead of failing in 0 ms.
