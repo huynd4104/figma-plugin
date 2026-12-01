@@ -49,7 +49,9 @@ visible.
 - Use \`primaryAxisSizingMode\`/\`counterAxisSizingMode\` = \`"AUTO"\` (hug) or
   \`"FIXED"\` deliberately; \`layoutAlign:"STRETCH"\` makes a child fill the cross
   axis. An explicit \`w\`/\`h\` on an auto-layout frame is kept (FIXED on that
-  axis unless you pass its sizing mode).
+  axis unless you pass its sizing mode); an axis with NO size hugs its content,
+  except a VERTICAL frame's width inside a VERTICAL stack, which defaults to
+  FILL. So a button or row needs no \`h\`.
 - Child sizing, on create AND modify: \`layoutSizingHorizontal\` /
   \`layoutSizingVertical\` = \`"FILL"\` (fill the parent — needs an auto-layout
   parent), \`"HUG"\` (the node must be an auto-layout frame or TEXT) or

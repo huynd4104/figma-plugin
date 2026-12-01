@@ -322,6 +322,44 @@ describe("image providers", () => {
     expect(webp.message).toMatch(/cannot decode \(webp\)/);
   });
 
+  it("a 429 that means NO QUOTA (Gemini free tier, OpenAI no credit) says waiting will not help (live test 2026-12-01)", async () => {
+    // Google's real answer for gemini-2.5-flash-image on a free-tier key.
+    const google = JSON.stringify({
+      error: {
+        code: 429,
+        message: `You exceeded your current quota, please check your plan and billing details. Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0, model: gemini-2.5-flash-image. Please retry in 13.5s. key=${K}`,
+        status: "RESOURCE_EXHAUSTED",
+        details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "13s" }],
+      },
+    });
+    const g = await generateImage("x", { provider: "gemini" }, { geminiApiKey: K }, async () => new Response(google, { status: 429 })).catch((e) => e);
+    expect(g.code).toBe("RATE_LIMITED");
+    expect(g.message).toMatch(/no image-generation quota/);
+    expect(g.hint).toMatch(/Waiting will not help/);
+    expect(g.hint).toMatch(/AI Studio/);
+    expect(JSON.stringify({ m: g.message, h: g.hint })).not.toContain(K);
+
+    expect(g.message).toMatch(/generate_content_free_tier_requests, limit 0/);
+
+    // Quota used up (limit > 0) is a different message: it resets.
+    const daily = JSON.stringify({ error: { code: 429, message: "You exceeded your current quota, please check your plan and billing details. Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 100, model: gemini-2.5-flash-image", status: "RESOURCE_EXHAUSTED" } });
+    const d = await generateImage("x", { provider: "gemini" }, { geminiApiKey: K }, async () => new Response(daily, { status: 429 })).catch((e) => e);
+    expect(d.message).toMatch(/quota is used up/);
+    expect(d.hint).toMatch(/resets/);
+
+    const oa = await generateImage("x", {}, { openaiApiKey: K }, async () =>
+      new Response(JSON.stringify({ error: { message: "You exceeded your current quota", type: "insufficient_quota" } }), { status: 429 }),
+    ).catch((e) => e);
+    expect(oa.hint).toMatch(/platform.openai.com/);
+  });
+
+  it("a real rate limit says how long to wait", async () => {
+    const body = JSON.stringify({ error: { code: 429, message: "Resource has been exhausted (e.g. check quota).", status: "RESOURCE_EXHAUSTED", details: [{ retryDelay: "7s" }] } });
+    const g = await generateImage("x", { provider: "gemini" }, { geminiApiKey: K }, async () => new Response(body, { status: 429 })).catch((e) => e);
+    expect(g.message).toMatch(/retry in 7 s/);
+    expect(g.hint).toMatch(/^Wait 7 s/);
+  });
+
   it("figma.generateImage passes the provider and reports which one drew it", async () => {
     const { res, calls } = await write(`return await figma.generateImage("hero", { provider: "gemini", parentId: "1:1" });`, {
       byok: { geminiApiKey: K, openaiApiKey: K },

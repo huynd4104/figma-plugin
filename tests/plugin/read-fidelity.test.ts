@@ -319,3 +319,24 @@ describe("read budgets (review 2026-12-01)", () => {
     expect(res.parentLayout).toMatchObject({ id: "9:2", layoutMode: "HORIZONTAL", itemSpacing: 4 });
   });
 });
+
+describe("design detail stays lean (live read 2026-12-01)", () => {
+  it("does not repeat default layout fields on every node; rounds Figma's float typography", () => {
+    const out = serializeNode(frame({ layoutAlign: "INHERIT", layoutGrow: 0, layoutPositioning: "AUTO" }), "design");
+    expect(out).not.toHaveProperty("constraints");
+    expect(out).not.toHaveProperty("layoutAlign");
+    expect(out).not.toHaveProperty("layoutGrow");
+    expect(out).not.toHaveProperty("layoutPositioning");
+    const t = serializeNode(
+      { ...frame(), type: "TEXT", characters: "x", textAutoResize: "HEIGHT", fontSize: 9, fontName: { family: "Inter", style: "Regular" }, lineHeight: { unit: "PIXELS", value: 13.050000190734863 }, letterSpacing: { unit: "PERCENT", value: 0 }, textCase: "ORIGINAL", textDecoration: "NONE", textAlignHorizontal: "LEFT", textAlignVertical: "TOP" },
+      "full",
+    );
+    expect((t.typography as any).lineHeight).toEqual({ unit: "PIXELS", value: 13.05 });
+  });
+
+  it("strokesIncludedInLayout only when there is a stroke to include", () => {
+    const base = { layoutMode: "VERTICAL", strokesIncludedInLayout: true, primaryAxisAlignItems: "MIN", counterAxisAlignItems: "MIN", layoutWrap: "NO_WRAP" };
+    expect(serializeNode(frame(base), "compact")).not.toHaveProperty("strokesIncludedInLayout");
+    expect(serializeNode(frame({ ...base, strokes: [SOLID(0, 0, 0)] }), "compact").strokesIncludedInLayout).toBe(true);
+  });
+});

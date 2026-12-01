@@ -972,30 +972,52 @@ function applyAutoLayout(
   if (typeof pad.right === "number") node.paddingRight = pad.right;
   if (typeof pad.top === "number") node.paddingTop = pad.top;
   if (typeof pad.bottom === "number") node.paddingBottom = pad.bottom;
-  // An axis the caller gave a size for is FIXED at that size unless they
-  // asked for a sizing mode on it: `create({ w: 390, h: 844, layoutMode:
-  // "VERTICAL" })` is a 390×844 screen, not a frame that hugs its content.
+  // Each axis, unless the caller decided it (a size, a sizing mode, or a
+  // layoutSizing* for that axis — applied later):
+  //  - given a size → FIXED at that size: `create({ w: 390, h: 844, layoutMode:
+  //    "VERTICAL" })` is a 390×844 screen;
+  //  - no size → HUG. Figma does NOT do this for us: a createFrame() keeps
+  //    FIXED 100×100 when auto-layout is switched on (verified on live Figma
+  //    2026-12-01) — every button and row without an `h` came out 100px tall;
+  //  - except the WIDTH of a VERTICAL frame in a VERTICAL stack, which fills
+  //    the column (a card in a list), and under any other fixed-width parent
+  //    stays FIXED rather than hugging past the parent's edge.
   const horizontal = node.layoutMode === "HORIZONTAL";
   const primarySized = horizontal ? sized.w : sized.h;
   const counterSized = horizontal ? sized.h : sized.w;
+  const decided = (widthAxis: boolean) =>
+    typeof (widthAxis ? p.layoutSizingHorizontal : p.layoutSizingVertical) === "string";
   if (typeof p.primaryAxisSizingMode === "string") {
     node.primaryAxisSizingMode = p.primaryAxisSizingMode as "FIXED" | "AUTO";
   } else if (primarySized) {
     node.primaryAxisSizingMode = "FIXED";
+  } else if (!decided(horizontal)) {
+    node.primaryAxisSizingMode = "AUTO";
   }
   if (typeof p.counterAxisSizingMode === "string") {
     node.counterAxisSizingMode = p.counterAxisSizingMode as "FIXED" | "AUTO";
   } else if (counterSized) {
     node.counterAxisSizingMode = "FIXED";
-  } else if (!horizontal && parentHasFixedWidth(parent)) {
-    // A VERTICAL child's counter axis is its WIDTH, which is what a fixed-
-    // width parent constrains. (A HORIZONTAL child's counter axis is its
-    // height: locking that at createFrame's 100px left a 44px button row
-    // with 56px of dead space under it.)
-    node.counterAxisSizingMode = "FIXED";
-    ctx.warn(
-      "Auto-layout child under a fixed parent defaulted to counterAxisSizingMode:FIXED. Set it explicitly to override.",
-    );
+  } else if (!decided(!horizontal)) {
+    const parentMode = (parent as Partial<FrameNode>).layoutMode;
+    const stretchAsked = p.layoutAlign !== undefined || p.layoutGrow !== undefined;
+    if (!horizontal && parentMode === "VERTICAL" && !stretchAsked && "layoutSizingHorizontal" in node) {
+      try {
+        node.layoutSizingHorizontal = "FILL";
+        ctx.warn(
+          'VERTICAL auto-layout in a VERTICAL stack with no width: defaulted to layoutSizingHorizontal:"FILL" (the column\'s width). Pass w, or layoutSizingHorizontal:"HUG", to override.',
+        );
+      } catch {
+        node.counterAxisSizingMode = "FIXED";
+      }
+    } else if (!horizontal && parentHasFixedWidth(parent)) {
+      node.counterAxisSizingMode = "FIXED";
+      ctx.warn(
+        "Auto-layout child under a fixed parent defaulted to counterAxisSizingMode:FIXED. Set it explicitly to override.",
+      );
+    } else {
+      node.counterAxisSizingMode = "AUTO";
+    }
   }
   const wantW = sized.w && (horizontal ? node.primaryAxisSizingMode : node.counterAxisSizingMode) === "FIXED";
   const wantH = sized.h && (horizontal ? node.counterAxisSizingMode : node.primaryAxisSizingMode) === "FIXED";
@@ -1087,13 +1109,15 @@ function warnIfLooksInvisible(
     (parent as FrameNode).layoutMode === "VERTICAL" &&
     "layoutAlign" in node &&
     (node as LayoutMixin).layoutAlign !== "STRETCH" &&
+    (node as { layoutSizingHorizontal?: string }).layoutSizingHorizontal !== "FILL" &&
     p.layoutAlign === undefined &&
+    p.layoutSizingHorizontal === undefined && // an explicit HUG is a choice, not a slip
     p.width === undefined &&
     p.w === undefined &&
     p.inset === undefined
   ) {
     ctx.warn(
-      "Child of a vertical layout without layoutAlign:\"STRETCH\" or an explicit width will hug its content (not full-width). Add layoutAlign:\"STRETCH\" for buttons/inputs/cards.",
+      "Child of a vertical layout without layoutSizingHorizontal:\"FILL\" (or layoutAlign:\"STRETCH\") or an explicit width will hug its content (not full-width). Add layoutSizingHorizontal:\"FILL\" for full-width buttons/inputs/cards.",
     );
   }
 }

@@ -139,7 +139,8 @@ export function serializeNode(
         if (typeof f.counterAxisSpacing === "number") base.counterAxisSpacing = f.counterAxisSpacing;
         if (f.counterAxisAlignContent && f.counterAxisAlignContent !== "AUTO") base.counterAxisAlignContent = f.counterAxisAlignContent;
       }
-      if (f.strokesIncludedInLayout === true) base.strokesIncludedInLayout = true;
+      // Only meaningful with a stroke to include (Figma reports true on most frames).
+      if (f.strokesIncludedInLayout === true && Array.isArray(f.strokes) && f.strokes.length > 0) base.strokesIncludedInLayout = true;
       if (f.itemReverseZIndex === true) base.itemReverseZIndex = true;
     }
     if (f.clipsContent) base.clipsContent = true;
@@ -315,8 +316,8 @@ function styledSegments(t: TextNode): Array<Record<string, unknown>> | Record<st
     if (hex) o.fill = hex;
     if (seg.textDecoration && seg.textDecoration !== "NONE") o.textDecoration = seg.textDecoration;
     if (seg.textCase && seg.textCase !== "ORIGINAL") o.textCase = seg.textCase;
-    if (seg.lineHeight && (seg.lineHeight as { unit?: string }).unit !== "AUTO") o.lineHeight = plainValue(seg.lineHeight);
-    if (seg.letterSpacing && (seg.letterSpacing as { value?: number }).value !== 0) o.letterSpacing = plainValue(seg.letterSpacing);
+    if (seg.lineHeight && (seg.lineHeight as { unit?: string }).unit !== "AUTO") o.lineHeight = roundUnitValue(plainValue(seg.lineHeight));
+    if (seg.letterSpacing && (seg.letterSpacing as { value?: number }).value !== 0) o.letterSpacing = roundUnitValue(plainValue(seg.letterSpacing));
     if (seg.hyperlink) o.hyperlink = plainValue(seg.hyperlink);
     return o;
   });
@@ -451,15 +452,14 @@ function addDesignFields(base: SerializedNode, node: BaseNode): void {
     const strokes = compactPaints((node as GeometryMixin).strokes);
     if (!Array.isArray(strokes) || strokes.length > 0) base.strokes = strokes;
   }
-  if ("constraints" in node) base.constraints = plainValue((node as ConstraintMixin).constraints);
+  // constraints / layoutAlign / layoutGrow / layoutPositioning come from
+  // addFullFields, defaults omitted — design used to repeat them raw on every
+  // node ("MIN/MIN", "INHERIT", 0, "AUTO"), pure token cost.
   if ("layoutGrids" in node) {
     const grids = (node as FrameNode).layoutGrids;
     if (Array.isArray(grids) && grids.length > 0) base.layoutGrids = plainValue(grids);
   }
 
-  if ("layoutAlign" in node) base.layoutAlign = (node as LayoutMixin).layoutAlign;
-  if ("layoutGrow" in node) base.layoutGrow = (node as LayoutMixin).layoutGrow;
-  if ("layoutPositioning" in node) base.layoutPositioning = (node as LayoutMixin).layoutPositioning;
   if ("componentPropertyReferences" in node) {
     const refs = (node as { componentPropertyReferences?: unknown }).componentPropertyReferences;
     if (refs) base.componentPropertyReferences = plainValue(refs);
@@ -496,9 +496,10 @@ function compactTypography(t: TextNode): Record<string, unknown> {
     fontName: plainValue(t.fontName),
     fontSize: plainValue(t.fontSize),
   };
-  const lh = plainValue(t.lineHeight) as { unit?: string } | string;
+  // Figma stores these as 32-bit floats: 13.05 comes back 13.050000190734863.
+  const lh = roundUnitValue(plainValue(t.lineHeight)) as { unit?: string } | string;
   if (typeof lh === "string" || lh?.unit !== "AUTO") out.lineHeight = lh;
-  const ls = plainValue(t.letterSpacing) as { value?: number } | string;
+  const ls = roundUnitValue(plainValue(t.letterSpacing)) as { value?: number } | string;
   if (typeof ls === "string" || ls?.value !== 0) out.letterSpacing = ls;
   if (t.textCase !== "ORIGINAL") out.textCase = plainValue(t.textCase);
   if (t.textDecoration !== "NONE") out.textDecoration = plainValue(t.textDecoration);
@@ -515,6 +516,13 @@ function compactTypography(t: TextNode): Record<string, unknown> {
   const link = x.hyperlink;
   if (link && link !== figma.mixed) out.hyperlink = plainValue(link);
   return out;
+}
+
+function roundUnitValue(v: unknown): unknown {
+  if (v && typeof v === "object" && typeof (v as { value?: unknown }).value === "number") {
+    return { ...(v as object), value: r2((v as { value: number }).value) };
+  }
+  return v;
 }
 
 /**

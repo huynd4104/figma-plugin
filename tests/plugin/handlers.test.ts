@@ -311,10 +311,10 @@ describe("create — sizing safe defaults", () => {
   });
 
   /**
-   * A frame that behaves like Figma's: both sizing modes start AUTO, and
-   * switching auto-layout on collapses each AUTO axis to its (empty) content.
-   * The shared fake starts FIXED, which is why the two bugs below could not
-   * go red against it.
+   * A frame whose AUTO axes collapse when auto-layout is switched on. Live
+   * Figma (checked 2026-12-01) instead KEEPS createFrame's FIXED 100×100 —
+   * which is what the shared fake does; the tests below cover both, so the
+   * result does not depend on which one Figma does.
    */
   function figmaLikeFrames(): void {
     (globalThis as any).figma.createFrame = () => {
@@ -701,5 +701,36 @@ describe("create — design fidelity (review 2026-12-01)", () => {
     const parent = addParent();
     const res = (await create(ctx({ type: "FRAME", parentId: parent.id, fill: "transparent" }))) as { id: string };
     expect(mustGet(res.id).fills).toEqual([]);
+  });
+});
+
+describe("create — auto-layout defaults on live-Figma behaviour (2026-12-01)", () => {
+  // The shared fake keeps FIXED 100×100 after layoutMode is set — what live
+  // Figma does. Before: a button or row without `h` came out 100px tall.
+  it("an unsized HORIZONTAL button hugs both axes instead of staying 100×100", async () => {
+    const parent = addParent();
+    const res = (await create(ctx({ type: "FRAME", parentId: parent.id, layoutMode: "HORIZONTAL", itemSpacing: 8, padding: 12 }))) as { id: string };
+    const n = mustGet(res.id);
+    expect([n.primaryAxisSizingMode, n.counterAxisSizingMode]).toEqual(["AUTO", "AUTO"]);
+  });
+
+  it("a VERTICAL card in a VERTICAL stack fills the column's width", async () => {
+    const parent = addParent();
+    parent.layoutMode = "VERTICAL";
+    const c = ctx({ type: "FRAME", parentId: parent.id, layoutMode: "VERTICAL", itemSpacing: 8 });
+    const res = (await create(c)) as { id: string };
+    const n = mustGet(res.id);
+    expect(n.layoutSizingHorizontal).toBe("FILL");
+    expect(n.primaryAxisSizingMode).toBe("AUTO");
+    expect(c.warnings.some((w) => /defaulted to layoutSizingHorizontal:"FILL"/.test(w))).toBe(true);
+  });
+
+  it("an explicit layoutSizingHorizontal is not second-guessed or warned about", async () => {
+    const parent = addParent();
+    parent.layoutMode = "VERTICAL";
+    const c = ctx({ type: "FRAME", parentId: parent.id, layoutMode: "VERTICAL", itemSpacing: 8, layoutSizingHorizontal: "HUG" });
+    const res = (await create(c)) as { id: string };
+    expect(mustGet(res.id).layoutSizingHorizontal).toBe("HUG");
+    expect(c.warnings.some((w) => /defaulted/.test(w))).toBe(false);
   });
 });

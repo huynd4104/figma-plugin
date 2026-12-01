@@ -139,8 +139,74 @@ function refused(provider: ImageProvider, status: number): OpError {
   return new OpError(ErrorCode.UNAUTHORIZED, `${AI_PROVIDER_LABELS[provider]} refused the key (${status}).`, `Check the ${AI_PROVIDER_LABELS[provider]} key is valid and has image access; replace it in the plugin panel's AI Image Key field.`);
 }
 
-function rateLimited(provider: ImageProvider): OpError {
-  return new OpError(ErrorCode.RATE_LIMITED, `${AI_PROVIDER_LABELS[provider]} is rate-limiting this key (429).`, "Wait and retry, use another provider ({ provider }), or a key with a higher limit.");
+function rateLimited(provider: ImageProvider, body = "", key = ""): OpError {
+  const label = AI_PROVIDER_LABELS[provider];
+  const msg = providerMessage(body);
+  // Google puts the deciding detail AFTER ~200 characters of boilerplate:
+  // "Quota exceeded for metric: …free_tier_requests, limit: 0, model: …".
+  const metric = /Quota exceeded for metric:\s*([^,]+),\s*limit:\s*(\d+)/i.exec(body);
+  const said = msg
+    ? ` ${label} said: ${scrub(metric ? `quota ${metric[1]!.trim()}, limit ${metric[2]}` : msg, key)}`
+    : "";
+  const billingHint =
+    provider === "gemini"
+      ? "Google AI Studio → Billing for the key's project (the free tier has no quota for the image models)"
+      : provider === "openai"
+        ? "platform.openai.com → Billing"
+        : "the provider's billing page";
+  const elsewhere =
+    'or save a key for another provider in the plugin panel. Meanwhile: draw vectors yourself (create({ type: "ICON", svg })), or use the Figma connector\'s image tool if the user has one.';
+  // A 429 is not always "slow down". A key whose plan has NO quota for the
+  // model (Gemini free tier on the image models: "limit: 0") or an OpenAI
+  // account with no credit (insufficient_quota) gets 429 too — telling the
+  // agent to wait and retry sent it round a loop that cannot succeed.
+  if ((metric && metric[2] === "0") || /insufficient_quota/i.test(body)) {
+    return new OpError(
+      ErrorCode.RATE_LIMITED,
+      `${label} has no image-generation quota on this key's plan (429).${said}`,
+      `Waiting will not help. Tell the USER: enable billing (${billingHint}), ${elsewhere}`,
+    );
+  }
+  if (/exceeded your current quota|check your plan and billing/i.test(body)) {
+    return new OpError(
+      ErrorCode.RATE_LIMITED,
+      `${label}: this key's quota is used up (429).${said}`,
+      `Do not retry now — the quota resets on the provider's schedule (Gemini free tier: daily), or the USER raises it by enabling billing (${billingHint}); ${elsewhere}`,
+    );
+  }
+  const retry = retryAfterOf(body);
+  return new OpError(
+    ErrorCode.RATE_LIMITED,
+    `${label} is rate-limiting this key (429)${retry ? ` — retry in ${retry}` : ""}.${said}`,
+    `Wait${retry ? ` ${retry}` : ""} and retry once, use another provider ({ provider }), or a key with a higher limit.`,
+  );
+}
+
+/** A response body for an error message — never throws, even on a mock without text(). */
+async function bodyText(res: { text?: () => Promise<string> }): Promise<string> {
+  try {
+    return typeof res.text === "function" ? await res.text() : "";
+  } catch {
+    return "";
+  }
+}
+
+/** The human part of a provider's JSON error body (Google, OpenAI and BFL shapes), else the text. */
+function providerMessage(body: string): string {
+  try {
+    const j = JSON.parse(body) as { error?: { message?: unknown } | string; detail?: unknown; message?: unknown };
+    const m = typeof j.error === "object" && j.error ? j.error.message : j.error ?? j.detail ?? j.message;
+    if (typeof m === "string" && m) return m;
+  } catch {
+    /* not JSON */
+  }
+  return body;
+}
+
+/** Google's RetryInfo ("retryDelay": "13s") or its prose ("Please retry in 13.5s"). */
+function retryAfterOf(body: string): string | undefined {
+  const m = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/.exec(body) ?? /retry in (\d+(?:\.\d+)?)\s*s/i.exec(body);
+  return m ? `${Math.ceil(Number(m[1]))} s` : undefined;
 }
 
 /** The aspect ratio Gemini takes for one of the OpenAI-style sizes. */
@@ -197,7 +263,7 @@ async function openaiImage(text: string, size: string, quality: string | undefin
     signal: byokSignal(signal),
   });
   if (res.status === 401 || res.status === 403) throw refused("openai", res.status);
-  if (res.status === 429) throw rateLimited("openai");
+  if (res.status === 429) throw rateLimited("openai", await bodyText(res), key);
   if (!res.ok) throw new OpError(ErrorCode.INTERNAL, `Image generation failed: HTTP ${res.status} ${scrub(await res.text(), key)}`, "Check FIGMA_MCP_IMAGE_MODEL names a model the key can use.");
   const body = (await res.json()) as { data?: Array<{ b64_json?: string }> };
   const b64 = body.data?.[0]?.b64_json;
@@ -217,7 +283,7 @@ async function geminiImage(text: string, size: string, key: string, cfg: ByokCon
     signal: byokSignal(signal),
   });
   if (res.status === 401 || res.status === 403) throw refused("gemini", res.status);
-  if (res.status === 429) throw rateLimited("gemini");
+  if (res.status === 429) throw rateLimited("gemini", await bodyText(res), key);
   if (!res.ok) {
     const body = await res.text();
     // Google answers a bad key with 400 API_KEY_INVALID, not 401.
@@ -275,7 +341,7 @@ async function fluxImage(text: string, size: string, key: string, cfg: ByokConfi
     signal: left(),
   });
   if (res.status === 401 || res.status === 403) throw refused("flux", res.status);
-  if (res.status === 429) throw rateLimited("flux");
+  if (res.status === 429) throw rateLimited("flux", await bodyText(res), key);
   if (!res.ok) throw new OpError(ErrorCode.INTERNAL, `Image generation failed: HTTP ${res.status} ${scrub(await res.text(), key)}`, "Check FIGMA_MCP_FLUX_MODEL names a model the key can use (e.g. flux-pro-1.1, flux-dev).");
   const job = (await res.json()) as { id?: string; polling_url?: string };
   if (!job.id && !job.polling_url) throw new OpError(ErrorCode.INTERNAL, "Flux returned no job id.", "Retry.");
@@ -287,7 +353,7 @@ async function fluxImage(text: string, size: string, key: string, cfg: ByokConfi
     if (signal?.aborted) throw new OpError(ErrorCode.INTERNAL, "generateImage was cancelled.", "Call again if it is still needed.");
     const poll = await fetchImpl(pollUrl, { method: "GET", headers: { accept: "application/json", "x-key": key }, signal: left() });
     if (poll.status === 401 || poll.status === 403) throw refused("flux", poll.status);
-    if (poll.status === 429) throw rateLimited("flux");
+    if (poll.status === 429) throw rateLimited("flux", await bodyText(poll), key);
     if (!poll.ok) throw new OpError(ErrorCode.INTERNAL, `Flux polling failed: HTTP ${poll.status}`, "Retry.");
     const st = (await poll.json()) as { status?: string; result?: { sample?: string } };
     if (st.status === "Ready") {

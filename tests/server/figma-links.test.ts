@@ -80,10 +80,15 @@ describe("compactTree (REST → the plugin's shape)", () => {
 
   it("adds typography and style names at design detail, and caps the node count", () => {
     const d = compactTree(REST_NODE, "design", 2, 100, {}, { "S:1": { name: "heading/20" } });
-    expect((d.tree.children as Array<Record<string, unknown>>)[0]).toMatchObject({ typography: { fontFamily: "Inter", fontWeight: 700, fontSize: 20, lineHeight: 26 }, styles: { text: "heading/20" } });
+    // The plugin's typography shape (review 2026-12-01): units spelled out.
+    expect((d.tree.children as Array<Record<string, unknown>>)[0]).toMatchObject({
+      typography: { fontName: { family: "Inter", style: "Bold" }, fontWeight: 700, fontSize: 20, lineHeight: { unit: "PIXELS", value: 26 } },
+      styles: { text: "heading/20" },
+    });
     const capped = compactTree(REST_NODE, "sparse", 2, 2);
     expect(capped.truncated).toBe(true);
-    expect(capped.tree.childrenTruncated).toBe(true);
+    // The root shows what fits and says so, like the plugin path.
+    expect(capped.tree).toMatchObject({ childrenTruncated: 2, childrenShown: 1 });
   });
 });
 
@@ -264,5 +269,93 @@ describe("links: review 2026-12-01", () => {
     await handleRead(ctx, "get_node", { fileKey: "AbC123xyz", nodeId: "12:345" });
     expect(urls).toEqual([]);
     expect(calls.find((c) => c.op === "get_node")!.route).toMatchObject({ channel: "mine" });
+  });
+});
+
+describe("REST reads match the plugin's shape at full (review 2026-12-01)", () => {
+  const CARD = {
+    id: "5:1",
+    name: "Card",
+    type: "FRAME",
+    absoluteBoundingBox: { x: 0, y: 0, width: 320, height: 200 },
+    layoutMode: "HORIZONTAL",
+    layoutWrap: "WRAP",
+    counterAxisSpacing: 12,
+    itemSpacing: 8,
+    primaryAxisAlignItems: "SPACE_BETWEEN",
+    counterAxisAlignItems: "CENTER",
+    rectangleCornerRadii: [16, 16, 0, 0],
+    strokes: [{ type: "SOLID", color: { r: 0.9, g: 0.9, b: 0.9, a: 1 } }],
+    strokeWeight: 1,
+    individualStrokeWeights: { top: 0, right: 0, bottom: 1, left: 0 },
+    strokeAlign: "INSIDE",
+    strokeDashes: [4, 2],
+    fills: [{ type: "SOLID", color: { r: 1, g: 1, b: 1, a: 1 } }, { type: "SOLID", opacity: 0.1, color: { r: 0, g: 0, b: 0, a: 1 } }],
+    effects: [{ type: "DROP_SHADOW", visible: true, color: { r: 0, g: 0, b: 0, a: 0.25 }, offset: { x: 0, y: 4 }, radius: 8, spread: 0 }],
+    constraints: { horizontal: "LEFT_RIGHT", vertical: "TOP" },
+    children: [
+      {
+        id: "5:2",
+        name: "Body",
+        type: "TEXT",
+        absoluteBoundingBox: { x: 16, y: 16, width: 200, height: 20 },
+        layoutSizingHorizontal: "FILL",
+        layoutSizingVertical: "HUG",
+        minWidth: 120,
+        characters: "Agree to Terms",
+        style: { fontFamily: "Inter", fontWeight: 400, fontSize: 14, lineHeightUnit: "FONT_SIZE_%", lineHeightPercentFontSize: 150, lineHeightPx: 21, letterSpacing: 0, textAutoResize: "HEIGHT" },
+        characterStyleOverrides: [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
+        styleOverrideTable: { "1": { fontWeight: 600, textDecoration: "UNDERLINE", hyperlink: { type: "URL", url: "https://x.test" }, fills: [{ type: "SOLID", color: { r: 0, g: 0.4, b: 1, a: 1 } }] } },
+        fills: [{ type: "SOLID", color: { r: 0.4, g: 0.4, b: 0.4, a: 1 } }],
+      },
+      {
+        id: "5:3",
+        name: "Chip",
+        type: "INSTANCE",
+        componentId: "9:2",
+        absoluteBoundingBox: { x: 250, y: 16, width: 40, height: 20 },
+        layoutPositioning: "ABSOLUTE",
+      },
+    ],
+  };
+
+  it("carries wrap, per-corner radii, per-side strokes, FILL/HUG, ABSOLUTE, constraints, effects", () => {
+    const t = compactTree(CARD, "full", 2, 100, { "9:2": { name: "State=on", key: "k9", componentSetId: "9:0" } }, {}, { "9:0": { name: "Chip" } }).tree as Record<string, any>;
+    expect(t).toMatchObject({
+      layoutWrap: "WRAP",
+      counterAxisSpacing: 12,
+      primaryAxisAlignItems: "SPACE_BETWEEN",
+      cornerRadii: { tl: 16, tr: 16, br: 0, bl: 0 },
+      stroke: "#e6e6e6",
+      strokeWeights: { t: 0, r: 0, b: 1, l: 0 },
+      strokeAlign: "INSIDE",
+      dashPattern: [4, 2],
+      constraints: { h: "STRETCH", v: "MIN" },
+      effects: [{ type: "DROP_SHADOW", radius: 8, hex: "#00000040", offset: { x: 0, y: 4 } }],
+      fill: "#0000001a", // top-most solid, like the plugin
+    });
+    const [body, chip] = t.children;
+    expect(body).toMatchObject({
+      layoutSizingHorizontal: "FILL",
+      layoutSizingVertical: "HUG",
+      minWidth: 120,
+      textAutoResize: "HEIGHT",
+      typography: { fontName: { family: "Inter", style: "Regular" }, lineHeight: { unit: "PERCENT", value: 150 } },
+    });
+    expect(body.segments).toEqual([
+      { start: 0, end: 9, text: "Agree to ", fontName: { family: "Inter", style: "Regular" }, fontSize: 14, fill: "#666666" },
+      { start: 9, end: 14, text: "Terms", fontName: { family: "Inter", style: "Semi Bold" }, fontSize: 14, fill: "#0066ff", textDecoration: "UNDERLINE", hyperlink: { type: "URL", url: "https://x.test" } },
+    ]);
+    expect(chip).toMatchObject({ layoutPositioning: "ABSOLUTE", mainComponent: { id: "9:2", name: "State=on", set: "Chip", key: "k9" } });
+  });
+
+  it("keeps WHICH variable is bound, not just the field name", () => {
+    const t = compactTree({ ...CARD, children: [], boundVariables: { itemSpacing: { type: "VARIABLE_ALIAS", id: "VariableID:1:2" } } }, "design", 0, 10).tree;
+    expect(t.boundVariables).toEqual({ itemSpacing: { type: "VARIABLE_ALIAS", id: "VariableID:1:2" } });
+  });
+
+  it("a gradient stop without a colour does not crash the read", () => {
+    const t = compactTree({ ...CARD, children: [], fills: [{ type: "GRADIENT_LINEAR", gradientStops: [{ position: 0 }, { position: 1, color: { r: 0, g: 0, b: 0, a: 1 } }] }] }, "design", 0, 10).tree;
+    expect(t.fills).toEqual([{ type: "GRADIENT_LINEAR", stops: [{ position: 1, color: "#000000" }] }]);
   });
 });

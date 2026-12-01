@@ -75,6 +75,7 @@ export function applySizingProps(
         if (pos === "ABSOLUTE") {
           if (typeof props.x === "number") n.x = props.x;
           if (typeof props.y === "number") n.y = props.y;
+          warnIfOverhangClipped(n, parent, warn);
         }
       } catch (e) {
         warn(`layoutPositioning:${pos} was rejected by Figma (${message(e)}); ignored.`);
@@ -162,5 +163,22 @@ export function applySizingProps(
         warn(`constraints were rejected by Figma (${message(e)}); ignored.`);
       }
     }
+  }
+}
+
+/**
+ * An ABSOLUTE child is usually there to overhang (a badge on a card's corner)
+ * — and Figma creates frames with clipsContent on, so the overhang silently
+ * disappeared (seen on live Figma 2026-12-01).
+ */
+function warnIfOverhangClipped(n: Record<string, unknown>, parent: BaseNode | null | undefined, warn: Warn): void {
+  const p = parent as unknown as { clipsContent?: boolean; width?: number; height?: number; name?: string } | null;
+  if (!p || p.clipsContent !== true || typeof p.width !== "number" || typeof p.height !== "number") return;
+  const x = Number(n.x), y = Number(n.y), w = Number(n.width), h = Number(n.height);
+  if (![x, y, w, h].every(isFinite)) return;
+  if (x < 0 || y < 0 || x + w > p.width || y + h > p.height) {
+    warn(
+      `This ABSOLUTE node reaches outside its parent${p.name ? ` "${p.name}"` : ""}, which clips its content — the overhang is cut off. Set clipsContent:false on the parent (modify) if it should show.`,
+    );
   }
 }

@@ -89,6 +89,16 @@ describe("applySizingProps", () => {
     expect([n.x, n.y]).toEqual([280, -8]);
   });
 
+  it("an ABSOLUTE overhang inside a clipping parent is reported (it was silently cut off on live Figma)", () => {
+    const parent = { ...autoParent(), clipsContent: true, width: 342, height: 244, name: "Card" };
+    const warns: string[] = [];
+    applySizingProps(node({ width: 20, height: 20 }), { layoutPositioning: "ABSOLUTE", x: 310, y: -6 }, parent, (m) => warns.push(m));
+    expect(warns[0]).toMatch(/clips its content/);
+    const inside: string[] = [];
+    applySizingProps(node({ width: 20, height: 20 }), { layoutPositioning: "ABSOLUTE", x: 10, y: 10 }, parent, (m) => inside.push(m));
+    expect(inside).toEqual([]);
+  });
+
   it("min/max apply in auto-layout context and are refused outside it", () => {
     const n = node();
     applySizingProps(n, { minWidth: 120, maxWidth: 480 }, autoParent(), () => {});
