@@ -4,6 +4,8 @@ import { resolveParent, insertInto, isParentNode, type ParentNode } from "../ins
 import { toPaints, toEffects } from "../paints.js";
 import { loadFontWithFallback, DEFAULT_FONT } from "../fonts.js";
 import { serializeNode } from "../serialize.js";
+import { applySizingProps } from "../layout-sizing.js";
+import { applyChildLayoutProps } from "../child-layout.js";
 import { applyTextAlign } from "./text.js";
 import {
   resolveTextStyle,
@@ -214,6 +216,47 @@ async function buildNode(
     typeof p.effectStyle === "string" ? await resolveEffectStyle(p.effectStyle) : null;
 
   const node = into ?? (await createNode(type, p));
+  try {
+    await styleNewNode(ctx, p, node, type, parent, parentBox, origin, geoReq, {
+      into,
+      tokenBindings,
+      textStyle,
+      effectStyle,
+    });
+  } catch (e) {
+    // The node is already on the canvas: a bad lineHeight, paint or token
+    // field thrown halfway through used to leave an empty 375×812 frame
+    // behind — one more on every retry. Remove what this call made (never an
+    // `into` rebuild — that node is the user's).
+    if (!into) {
+      try {
+        node.remove();
+      } catch {
+        /* already gone */
+      }
+    }
+    throw e;
+  }
+  return node;
+}
+
+async function styleNewNode(
+  ctx: HandlerContext,
+  p: Record<string, unknown>,
+  node: SceneNode,
+  type: NodeType,
+  parent: Awaited<ReturnType<typeof resolveParent>>,
+  parentBox: { w: number; h: number } | null,
+  origin: { x: number; y: number },
+  geoReq: GeometryRequest,
+  pre: {
+    into?: SceneNode;
+    tokenBindings: Awaited<ReturnType<typeof resolveTokenBindings>>;
+    textStyle: Awaited<ReturnType<typeof resolveTextStyle>> | null;
+    effectStyle: Awaited<ReturnType<typeof resolveEffectStyle>> | null;
+  },
+): Promise<void> {
+  const { into, tokenBindings, textStyle, effectStyle } = pre;
   if (typeof p.name === "string") node.name = p.name;
 
   // Figma creates FRAME/COMPONENT nodes with a white fill. Most frames an
@@ -259,7 +302,10 @@ async function buildNode(
   }
 
   if ((type === "FRAME" || type === "COMPONENT") && p.layoutMode) {
-    applyAutoLayout(node as FrameNode, p, parent, ctx);
+    applyAutoLayout(node as FrameNode, p, parent, ctx, {
+      w: geoReq.w !== undefined || hasHInset(geoReq.inset),
+      h: geoReq.h !== undefined || hasVInset(geoReq.inset),
+    });
   }
 
   // layoutAlign/layoutGrow govern how THIS node behaves as a child of an
@@ -269,7 +315,10 @@ async function buildNode(
   // `create({ layoutAlign: "STRETCH" })` was silently dropped — the root cause
   // of buttons/inputs rendering hug-width instead of full-width. modify has
   // the same non-frame branch.
-  applyChildLayout(node, p);
+  applyChildLayoutProps(node, p, parent);
+  // FILL / HUG / ABSOLUTE / min-max / constraints — after the node is in its
+  // parent and has its own layoutMode, which is what makes them legal.
+  applySizingProps(node, p, parent, (m) => ctx.warn(m));
 
   // Token bindings go last so they land on final paints/layout (autoLayout
   // must exist before paddings/itemSpacing can bind).
@@ -310,7 +359,6 @@ async function buildNode(
     }
   }
 
-  return node;
 }
 
 async function createNode(
@@ -710,11 +758,15 @@ function applyVisuals(
     warnTokenLiteral(p.fills, ctx);
   } else if (fillLiteral && "fills" in node) {
     (node as GeometryMixin).fills = toPaints(p.fill);
+  } else if (p.fills === undefined && "fills" in node) {
+    applyNonHexColor(node, "fill", p.fill, ctx);
   }
   const strokeLiteral =
     (typeof p.stroke === "string" && isHexColor(p.stroke)) || isRgbObject(p.stroke);
   if (p.strokes !== undefined && "strokes" in node) {
     (node as GeometryMixin).strokes = toPaints(p.strokes);
+  } else if (p.strokes === undefined && !strokeLiteral && "strokes" in node && p.stroke !== undefined) {
+    applyNonHexColor(node, "stroke", p.stroke, ctx);
   } else if (strokeLiteral && "strokes" in node) {
     // `stroke: "$token"` was honoured and `stroke: "#hex"` silently dropped —
     // every outline on the style board went missing.
@@ -850,6 +902,36 @@ async function resolveTokenBindings(
   return out;
 }
 
+/**
+ * A `fill`/`stroke` that is neither hex, an {r,g,b} object nor a `$token`.
+ * "transparent"/"none" mean no paint — they used to be ignored, which also
+ * switched off the transparent-container default, so the frame came out as
+ * Figma's white slab. Anything else ("white", "rgb(…)") is reported instead of
+ * silently doing nothing.
+ */
+export function applyNonHexColor(
+  node: SceneNode,
+  key: "fill" | "stroke",
+  value: unknown,
+  ctx: Pick<HandlerContext, "warn">,
+): void {
+  if (value === undefined || value === null) return;
+  if (typeof value === "string" && value.startsWith("$")) return; // bound later
+  const field = key === "fill" ? "fills" : "strokes";
+  if (typeof value === "string" && /^(transparent|none)$/i.test(value.trim())) {
+    (node as unknown as Record<string, unknown>)[field] = [];
+    return;
+  }
+  if (key === "fill" && (node.type === "FRAME" || node.type === "COMPONENT")) {
+    (node as GeometryMixin).fills = [];
+  }
+  ctx.warn(
+    `${key} ${JSON.stringify(value)} is not a colour this tool reads — use "#rrggbb[aa]", {r,g,b,a} (0..1), a "$token" name, or "transparent". ${
+      key === "fill" ? "Left without a fill." : "Ignored."
+    }`,
+  );
+}
+
 function warnTokenLiteral(fills: unknown, ctx: HandlerContext): void {
   const arr = Array.isArray(fills) ? fills : [fills];
   for (const f of arr) {
@@ -867,8 +949,12 @@ function applyAutoLayout(
   p: Record<string, unknown>,
   parent: BaseNode,
   ctx: HandlerContext,
+  sized: { w: boolean; h: boolean } = { w: false, h: false },
 ): void {
   const mode = String(p.layoutMode).toUpperCase();
+  // The size geometry just gave the frame. Turning auto-layout on can switch
+  // an axis to hug and collapse it, so an explicit w/h is re-asserted below.
+  const before = { w: node.width, h: node.height };
   if (mode === "HORIZONTAL" || mode === "VERTICAL") node.layoutMode = mode;
   // itemSpacing: honor an explicit value (0 included, e.g. seamless lists);
   // otherwise default to 8 rather than Figma's native 0, which glues children
@@ -886,16 +972,57 @@ function applyAutoLayout(
   if (typeof pad.right === "number") node.paddingRight = pad.right;
   if (typeof pad.top === "number") node.paddingTop = pad.top;
   if (typeof pad.bottom === "number") node.paddingBottom = pad.bottom;
+  // Each axis, unless the caller decided it (a size, a sizing mode, or a
+  // layoutSizing* for that axis — applied later):
+  //  - given a size → FIXED at that size: `create({ w: 390, h: 844, layoutMode:
+  //    "VERTICAL" })` is a 390×844 screen;
+  //  - no size → HUG. Figma does NOT do this for us: a createFrame() keeps
+  //    FIXED 100×100 when auto-layout is switched on (verified on live Figma
+  //    2026-12-01) — every button and row without an `h` came out 100px tall;
+  //  - except the WIDTH of a VERTICAL frame in a VERTICAL stack, which fills
+  //    the column (a card in a list), and under any other fixed-width parent
+  //    stays FIXED rather than hugging past the parent's edge.
+  const horizontal = node.layoutMode === "HORIZONTAL";
+  const primarySized = horizontal ? sized.w : sized.h;
+  const counterSized = horizontal ? sized.h : sized.w;
+  const decided = (widthAxis: boolean) =>
+    typeof (widthAxis ? p.layoutSizingHorizontal : p.layoutSizingVertical) === "string";
   if (typeof p.primaryAxisSizingMode === "string") {
     node.primaryAxisSizingMode = p.primaryAxisSizingMode as "FIXED" | "AUTO";
+  } else if (primarySized) {
+    node.primaryAxisSizingMode = "FIXED";
+  } else if (!decided(horizontal)) {
+    node.primaryAxisSizingMode = "AUTO";
   }
   if (typeof p.counterAxisSizingMode === "string") {
     node.counterAxisSizingMode = p.counterAxisSizingMode as "FIXED" | "AUTO";
-  } else if (parentHasFixedWidth(parent)) {
+  } else if (counterSized) {
     node.counterAxisSizingMode = "FIXED";
-    ctx.warn(
-      "Auto-layout child under a fixed parent defaulted to counterAxisSizingMode:FIXED. Set it explicitly to override.",
-    );
+  } else if (!decided(!horizontal)) {
+    const parentMode = (parent as Partial<FrameNode>).layoutMode;
+    const stretchAsked = p.layoutAlign !== undefined || p.layoutGrow !== undefined;
+    if (!horizontal && parentMode === "VERTICAL" && !stretchAsked && "layoutSizingHorizontal" in node) {
+      try {
+        node.layoutSizingHorizontal = "FILL";
+        ctx.warn(
+          'VERTICAL auto-layout in a VERTICAL stack with no width: defaulted to layoutSizingHorizontal:"FILL" (the column\'s width). Pass w, or layoutSizingHorizontal:"HUG", to override.',
+        );
+      } catch {
+        node.counterAxisSizingMode = "FIXED";
+      }
+    } else if (!horizontal && parentHasFixedWidth(parent)) {
+      node.counterAxisSizingMode = "FIXED";
+      ctx.warn(
+        "Auto-layout child under a fixed parent defaulted to counterAxisSizingMode:FIXED. Set it explicitly to override.",
+      );
+    } else {
+      node.counterAxisSizingMode = "AUTO";
+    }
+  }
+  const wantW = sized.w && (horizontal ? node.primaryAxisSizingMode : node.counterAxisSizingMode) === "FIXED";
+  const wantH = sized.h && (horizontal ? node.counterAxisSizingMode : node.primaryAxisSizingMode) === "FIXED";
+  if ((wantW && node.width !== before.w) || (wantH && node.height !== before.h)) {
+    node.resize(wantW ? before.w : node.width, wantH ? before.h : node.height);
   }
   // Wrapping. A spec that says layoutWrap and gets ignored produces a single
   // row that runs straight out of its frame and is clipped — which is what a
@@ -931,27 +1058,6 @@ function applyAutoLayout(
       | "MAX"
       | "CENTER"
       | "BASELINE";
-  }
-}
-
-/**
- * Apply the child-in-auto-layout properties (`layoutAlign`, `layoutGrow`) that
- * decide how a node stretches/grows inside an auto-layout parent. modify has
- * the same handling for non-frame nodes; keep the two in sync.
- * Guarded by `"layoutAlign" in node` so it is a no-op for nodes that can never
- * be auto-layout children.
- */
-function applyChildLayout(node: SceneNode, p: Record<string, unknown>): void {
-  if ("layoutAlign" in node && typeof p.layoutAlign === "string") {
-    (node as LayoutMixin).layoutAlign = p.layoutAlign as
-      | "MIN"
-      | "CENTER"
-      | "MAX"
-      | "STRETCH"
-      | "INHERIT";
-  }
-  if ("layoutGrow" in node && typeof p.layoutGrow === "number") {
-    (node as LayoutMixin).layoutGrow = p.layoutGrow;
   }
 }
 
@@ -1003,13 +1109,15 @@ function warnIfLooksInvisible(
     (parent as FrameNode).layoutMode === "VERTICAL" &&
     "layoutAlign" in node &&
     (node as LayoutMixin).layoutAlign !== "STRETCH" &&
+    (node as { layoutSizingHorizontal?: string }).layoutSizingHorizontal !== "FILL" &&
     p.layoutAlign === undefined &&
+    p.layoutSizingHorizontal === undefined && // an explicit HUG is a choice, not a slip
     p.width === undefined &&
     p.w === undefined &&
     p.inset === undefined
   ) {
     ctx.warn(
-      "Child of a vertical layout without layoutAlign:\"STRETCH\" or an explicit width will hug its content (not full-width). Add layoutAlign:\"STRETCH\" for buttons/inputs/cards.",
+      "Child of a vertical layout without layoutSizingHorizontal:\"FILL\" (or layoutAlign:\"STRETCH\") or an explicit width will hug its content (not full-width). Add layoutSizingHorizontal:\"FILL\" for full-width buttons/inputs/cards.",
     );
   }
 }

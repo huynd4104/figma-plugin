@@ -5,6 +5,9 @@ import { rgbToHex, rgbaToHex } from "./color-util.js";
 
 export type Detail = "sparse" | "compact" | "full" | "design";
 
+/** Longest text copy a full/design read returns verbatim (a safety cap, not a preview). */
+const TEXT_MAX_CHARS = 5000;
+
 export interface SerializedNode {
   id: string;
   name: string;
@@ -26,17 +29,50 @@ function geom(node: BaseNode): Partial<SerializedNode> {
   return out;
 }
 
-/** First solid fill as hex, if any. */
-function primaryFillHex(node: BaseNode): string | undefined {
-  if (!("fills" in node)) return undefined;
-  const fills = (node as GeometryMixin).fills;
-  if (fills === figma.mixed || !Array.isArray(fills)) return undefined;
-  for (const f of fills) {
-    if (f.type === "SOLID" && f.visible !== false) {
-      return rgbToHex(f.color);
+/**
+ * The TOP-MOST visible solid of a paint list as hex, with the paint's own
+ * opacity folded in as alpha (`#00000019` for a 10% black overlay). Figma
+ * stores paints bottom→top, so the last visible solid is the one you see;
+ * reading the first one and dropping its opacity reported a 10% scrim as
+ * solid black.
+ */
+function topSolidHex(paints: unknown): string | undefined {
+  if (paints === figma.mixed || !Array.isArray(paints)) return undefined;
+  for (let i = paints.length - 1; i >= 0; i--) {
+    const f = paints[i] as Paint;
+    if (f && f.type === "SOLID" && f.visible !== false) {
+      const a = f.opacity ?? 1;
+      return a < 1 ? rgbaToHex({ ...f.color, a }) : rgbToHex(f.color);
     }
   }
   return undefined;
+}
+
+function primaryFillHex(node: BaseNode): string | undefined {
+  if (!("fills" in node)) return undefined;
+  return topSolidHex((node as GeometryMixin).fills);
+}
+
+/** Read a property that may throw (unsupported on this node type) → undefined. */
+function safe<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Collects what a synchronous walk cannot resolve — an instance's main
+ * component is only reachable through `getMainComponentAsync` under
+ * documentAccess:"dynamic-page". `resolveRefs` fills them in afterwards.
+ */
+export interface RefCollector {
+  instances: Array<{ node: InstanceNode; out: SerializedNode }>;
+}
+
+export function newRefCollector(): RefCollector {
+  return { instances: [] };
 }
 
 /**
@@ -48,6 +84,7 @@ function primaryFillHex(node: BaseNode): string | undefined {
 export function serializeNode(
   node: BaseNode,
   detail: Detail = "compact",
+  refs?: RefCollector,
 ): SerializedNode {
   const base: SerializedNode = {
     id: node.id,
@@ -60,6 +97,12 @@ export function serializeNode(
   if (node.type === "COMPONENT" && node.parent?.type === "COMPONENT_SET") base.set = node.parent.name;
   if (detail === "sparse") return base;
 
+  // x/y/w/h are the UNROTATED box; without the angle a 45° badge reads as an
+  // axis-aligned box in the wrong place.
+  if ("rotation" in node) {
+    const rot = (node as LayoutMixin).rotation;
+    if (typeof rot === "number" && Math.abs(rot) > 0.01) base.rotation = r2(rot);
+  }
   if ("visible" in node && !(node as SceneNode).visible) base.visible = false;
   if ("opacity" in node) {
     const o = (node as BlendMixin).opacity;
@@ -86,15 +129,30 @@ export function serializeNode(
       };
       base.primaryAxisSizingMode = f.primaryAxisSizingMode;
       base.counterAxisSizingMode = f.counterAxisSizingMode;
+      // justify-content / align-items / flex-wrap. Without them a centred,
+      // space-between, wrapping row read as a top-left stack. Defaults
+      // (MIN, NO_WRAP) are omitted.
+      if (f.primaryAxisAlignItems && f.primaryAxisAlignItems !== "MIN") base.primaryAxisAlignItems = f.primaryAxisAlignItems;
+      if (f.counterAxisAlignItems && f.counterAxisAlignItems !== "MIN") base.counterAxisAlignItems = f.counterAxisAlignItems;
+      if (f.layoutWrap === "WRAP") {
+        base.layoutWrap = "WRAP";
+        if (typeof f.counterAxisSpacing === "number") base.counterAxisSpacing = f.counterAxisSpacing;
+        if (f.counterAxisAlignContent && f.counterAxisAlignContent !== "AUTO") base.counterAxisAlignContent = f.counterAxisAlignContent;
+      }
+      // Only meaningful with a stroke to include (Figma reports true on most frames).
+      if (f.strokesIncludedInLayout === true && Array.isArray(f.strokes) && f.strokes.length > 0) base.strokesIncludedInLayout = true;
+      if (f.itemReverseZIndex === true) base.itemReverseZIndex = true;
     }
     if (f.clipsContent) base.clipsContent = true;
   }
   if (node.type === "TEXT") {
     const t = node as TextNode;
-    base.characters =
-      t.characters.length > 120
-        ? t.characters.slice(0, 120) + "…"
-        : t.characters;
+    // compact is an outline (and every write's echo): a preview is enough.
+    // full/design are what code is generated from — the copy must be whole.
+    const cap = detail === "compact" ? 120 : TEXT_MAX_CHARS;
+    const chars = t.characters;
+    base.characters = chars.length > cap ? chars.slice(0, cap) + "…" : chars;
+    if (chars.length > cap && detail !== "compact") base.charactersTotal = chars.length;
     base.textAutoResize = t.textAutoResize;
     const fs = t.fontSize;
     if (fs !== figma.mixed) base.fontSize = fs;
@@ -112,17 +170,11 @@ export function serializeNode(
   // full / design
   const hex = primaryFillHex(node);
   if (hex) base.fill = hex;
-  if ("strokes" in node && Array.isArray((node as GeometryMixin).strokes)) {
-    const strokes = (node as GeometryMixin).strokes;
-    if (strokes.length > 0) base.strokeCount = strokes.length;
-  }
-  if ("cornerRadius" in node) {
-    const cr = (node as RectangleNode).cornerRadius;
-    if (cr !== figma.mixed && cr !== 0) base.cornerRadius = cr;
-  }
+  addFullFields(base, node);
   if ("children" in node) {
     base.childCount = (node as ChildrenMixin).children.length;
   }
+  if (node.type === "INSTANCE" && refs) refs.instances.push({ node: node as InstanceNode, out: base });
   const reactions = summarizeReactions(node);
   if (reactions) {
     base.reactions = reactions;
@@ -137,6 +189,139 @@ export function serializeNode(
 
   addDesignFields(base, node);
   return base;
+}
+
+/**
+ * What `full` adds over `compact`: everything code generation needs to
+ * reproduce a node — stroke geometry, per-corner radii, how the node sizes
+ * inside its auto-layout parent, min/max, constraints, effects and complete
+ * typography. Defaults are omitted, so a plain rectangle pays nothing.
+ * `design` then adds paint arrays, style/variable references and component
+ * internals on top.
+ */
+function addFullFields(base: SerializedNode, node: BaseNode): void {
+  const n = node as Partial<FrameNode> & Partial<TextNode> & Record<string, unknown>;
+
+  // Strokes: colour + weight (per side when they differ) + align + dash.
+  if ("strokes" in node && Array.isArray(n.strokes) && n.strokes.length > 0) {
+    const strokes = n.strokes as readonly Paint[];
+    base.strokeCount = strokes.length;
+    const sHex = topSolidHex(strokes);
+    if (sHex) base.stroke = sHex;
+    const w = n.strokeWeight;
+    if (w === figma.mixed || w === undefined) {
+      const sides = {
+        t: safe(() => n.strokeTopWeight as number),
+        r: safe(() => n.strokeRightWeight as number),
+        b: safe(() => n.strokeBottomWeight as number),
+        l: safe(() => n.strokeLeftWeight as number),
+      };
+      if (sides.t !== undefined) base.strokeWeights = sides;
+    } else if (typeof w === "number") {
+      base.strokeWeight = r2(w);
+    }
+    if (typeof n.strokeAlign === "string") base.strokeAlign = n.strokeAlign;
+    const dash = n.dashPattern as readonly number[] | undefined;
+    if (Array.isArray(dash) && dash.length > 0) base.dashPattern = dash.map(r2);
+    const cap = n.strokeCap;
+    if (typeof cap === "string" && cap !== "NONE") base.strokeCap = cap;
+    const join = n.strokeJoin;
+    if (typeof join === "string" && join !== "MITER") base.strokeJoin = join;
+  }
+
+  // Corner radius — per corner when they differ (a 16/16/0/0 sheet read as
+  // square before).
+  if ("cornerRadius" in node) {
+    const cr = n.cornerRadius;
+    if (cr === figma.mixed) {
+      base.cornerRadii = {
+        tl: r2((n.topLeftRadius as number) ?? 0),
+        tr: r2((n.topRightRadius as number) ?? 0),
+        br: r2((n.bottomRightRadius as number) ?? 0),
+        bl: r2((n.bottomLeftRadius as number) ?? 0),
+      };
+    } else if (typeof cr === "number" && cr !== 0) {
+      base.cornerRadius = r2(cr);
+    }
+    const sm = n.cornerSmoothing;
+    if (typeof sm === "number" && sm > 0) base.cornerSmoothing = r2(sm);
+  }
+
+  // How the node sizes and sits inside an auto-layout parent: FILL vs HUG vs
+  // FIXED is the difference between `flex: 1`, `width: fit-content` and a
+  // pixel width. FIXED (the default) is omitted.
+  const sh = safe(() => n.layoutSizingHorizontal);
+  if (sh && sh !== "FIXED") base.layoutSizingHorizontal = sh;
+  const sv = safe(() => n.layoutSizingVertical);
+  if (sv && sv !== "FIXED") base.layoutSizingVertical = sv;
+  if (n.layoutPositioning === "ABSOLUTE") base.layoutPositioning = "ABSOLUTE";
+  if (typeof n.layoutGrow === "number" && n.layoutGrow !== 0) base.layoutGrow = n.layoutGrow;
+  if (n.layoutAlign === "STRETCH") base.layoutAlign = "STRETCH";
+  for (const k of ["minWidth", "maxWidth", "minHeight", "maxHeight"] as const) {
+    const v = safe(() => n[k]);
+    if (typeof v === "number") base[k] = r2(v);
+  }
+
+  if ("constraints" in node) {
+    const c = n.constraints as Constraints | undefined;
+    if (c && (c.horizontal !== "MIN" || c.vertical !== "MIN")) base.constraints = { h: c.horizontal, v: c.vertical };
+  }
+  if ("effects" in node) {
+    const effects = compactEffects(n.effects);
+    if (!Array.isArray(effects) || effects.length > 0) base.effects = effects;
+  }
+  const blend = n.blendMode;
+  if (typeof blend === "string" && blend !== "PASS_THROUGH" && blend !== "NORMAL") base.blendMode = blend;
+  if (n.isMask === true) base.isMask = true;
+
+  if (node.type === "TEXT") {
+    const t = node as TextNode;
+    base.typography = compactTypography(t);
+    const segments = styledSegments(t);
+    if (segments) base.segments = segments;
+  }
+}
+
+/** Most style runs one text node reports; past it the node says how many it had. */
+const MAX_TEXT_SEGMENTS = 60;
+
+/**
+ * Style runs of a text node whose font, size, colour or decoration varies
+ * ("By continuing you agree to the **Terms**"). Without them every one of
+ * those reads as the string "mixed" and the link's weight and colour are
+ * lost. Only mixed nodes pay for the call.
+ */
+function styledSegments(t: TextNode): Array<Record<string, unknown>> | Record<string, unknown> | undefined {
+  const m = figma.mixed;
+  const varies =
+    t.fontName === m || t.fontSize === m || t.fills === m || t.textDecoration === m ||
+    t.textCase === m || t.lineHeight === m || t.letterSpacing === m ||
+    (t as { hyperlink?: unknown }).hyperlink === m;
+  if (!varies || typeof t.getStyledTextSegments !== "function") return undefined;
+  const raw = safe(() =>
+    t.getStyledTextSegments([
+      "fontName", "fontSize", "fills", "textDecoration", "textCase", "lineHeight", "letterSpacing", "hyperlink",
+    ]),
+  );
+  if (!raw) return undefined;
+  const out = raw.slice(0, MAX_TEXT_SEGMENTS).map((seg) => {
+    const o: Record<string, unknown> = {
+      start: seg.start,
+      end: seg.end,
+      text: seg.characters.length > 200 ? seg.characters.slice(0, 200) + "…" : seg.characters,
+      fontName: plainValue(seg.fontName),
+      fontSize: seg.fontSize,
+    };
+    const hex = topSolidHex(seg.fills);
+    if (hex) o.fill = hex;
+    if (seg.textDecoration && seg.textDecoration !== "NONE") o.textDecoration = seg.textDecoration;
+    if (seg.textCase && seg.textCase !== "ORIGINAL") o.textCase = seg.textCase;
+    if (seg.lineHeight && (seg.lineHeight as { unit?: string }).unit !== "AUTO") o.lineHeight = roundUnitValue(plainValue(seg.lineHeight));
+    if (seg.letterSpacing && (seg.letterSpacing as { value?: number }).value !== 0) o.letterSpacing = roundUnitValue(plainValue(seg.letterSpacing));
+    if (seg.hyperlink) o.hyperlink = plainValue(seg.hyperlink);
+    return o;
+  });
+  return raw.length > MAX_TEXT_SEGMENTS ? { runs: out, total: raw.length } : out;
 }
 
 /**
@@ -198,13 +383,14 @@ export function serializeTree(
   root: BaseNode,
   detail: Detail,
   maxDepth: number,
+  refs?: RefCollector,
 ): SerializedNode {
   interface Frame {
     node: BaseNode;
     depth: number;
     out: SerializedNode;
   }
-  const rootOut = serializeNode(root, detail);
+  const rootOut = serializeNode(root, detail, refs);
   const stack: Frame[] = [{ node: root, depth: 0, out: rootOut }];
   while (stack.length > 0) {
     const frame = stack.pop() as Frame;
@@ -213,7 +399,7 @@ export function serializeTree(
     const kids = (frame.node as ChildrenMixin).children;
     const childOut: SerializedNode[] = [];
     for (const kid of kids) {
-      const so = serializeNode(kid, detail);
+      const so = serializeNode(kid, detail, refs);
       childOut.push(so);
       stack.push({ node: kid, depth: frame.depth + 1, out: so });
     }
@@ -266,21 +452,20 @@ function addDesignFields(base: SerializedNode, node: BaseNode): void {
     const strokes = compactPaints((node as GeometryMixin).strokes);
     if (!Array.isArray(strokes) || strokes.length > 0) base.strokes = strokes;
   }
-  if ("effects" in node) {
-    const effects = compactEffects((node as BlendMixin).effects);
-    if (!Array.isArray(effects) || effects.length > 0) base.effects = effects;
+  // constraints / layoutAlign / layoutGrow / layoutPositioning come from
+  // addFullFields, defaults omitted — design used to repeat them raw on every
+  // node ("MIN/MIN", "INHERIT", 0, "AUTO"), pure token cost.
+  if ("layoutGrids" in node) {
+    const grids = (node as FrameNode).layoutGrids;
+    if (Array.isArray(grids) && grids.length > 0) base.layoutGrids = plainValue(grids);
   }
-  if ("constraints" in node) base.constraints = plainValue((node as ConstraintMixin).constraints);
 
-  if ("layoutAlign" in node) base.layoutAlign = (node as LayoutMixin).layoutAlign;
-  if ("layoutGrow" in node) base.layoutGrow = (node as LayoutMixin).layoutGrow;
-  if ("layoutPositioning" in node) base.layoutPositioning = (node as LayoutMixin).layoutPositioning;
   if ("componentPropertyReferences" in node) {
     const refs = (node as { componentPropertyReferences?: unknown }).componentPropertyReferences;
     if (refs) base.componentPropertyReferences = plainValue(refs);
   }
 
-  const propDefs = readComponentPropertyDefinitions(node);
+  const propDefs = safe(() => readComponentPropertyDefinitions(node));
   if (propDefs) {
     base.componentPropertyDefinitions = propDefs;
   }
@@ -289,9 +474,9 @@ function addDesignFields(base: SerializedNode, node: BaseNode): void {
     if (variantProperties) base.variantProperties = plainValue(variantProperties);
   }
   if ("variantGroupProperties" in node) {
-    base.variantGroupProperties = plainValue(
-      (node as { variantGroupProperties?: unknown }).variantGroupProperties,
-    );
+    // Throws on a set whose variants conflict; one bad set must not fail the read.
+    const groups = safe(() => (node as { variantGroupProperties?: unknown }).variantGroupProperties);
+    if (groups !== undefined) base.variantGroupProperties = plainValue(groups);
   }
   if (node.type === "INSTANCE") {
     const inst = node as InstanceNode;
@@ -299,9 +484,6 @@ function addDesignFields(base: SerializedNode, node: BaseNode): void {
     base.exposedInstances = inst.exposedInstances?.map((n) => ({ id: n.id, name: n.name }));
   }
 
-  if (node.type === "TEXT") {
-    base.typography = compactTypography(node as TextNode);
-  }
 }
 
 /**
@@ -314,15 +496,33 @@ function compactTypography(t: TextNode): Record<string, unknown> {
     fontName: plainValue(t.fontName),
     fontSize: plainValue(t.fontSize),
   };
-  const lh = plainValue(t.lineHeight) as { unit?: string } | string;
+  // Figma stores these as 32-bit floats: 13.05 comes back 13.050000190734863.
+  const lh = roundUnitValue(plainValue(t.lineHeight)) as { unit?: string } | string;
   if (typeof lh === "string" || lh?.unit !== "AUTO") out.lineHeight = lh;
-  const ls = plainValue(t.letterSpacing) as { value?: number } | string;
+  const ls = roundUnitValue(plainValue(t.letterSpacing)) as { value?: number } | string;
   if (typeof ls === "string" || ls?.value !== 0) out.letterSpacing = ls;
   if (t.textCase !== "ORIGINAL") out.textCase = plainValue(t.textCase);
   if (t.textDecoration !== "NONE") out.textDecoration = plainValue(t.textDecoration);
   if (t.textAlignHorizontal !== "LEFT") out.textAlignHorizontal = t.textAlignHorizontal;
   if (t.textAlignVertical !== "TOP") out.textAlignVertical = t.textAlignVertical;
+  const x = t as TextNode & Record<string, unknown>;
+  if (typeof x.paragraphSpacing === "number" && x.paragraphSpacing !== 0) out.paragraphSpacing = x.paragraphSpacing;
+  if (typeof x.paragraphIndent === "number" && x.paragraphIndent !== 0) out.paragraphIndent = x.paragraphIndent;
+  if (x.textTruncation === "ENDING") {
+    out.textTruncation = "ENDING";
+    if (typeof x.maxLines === "number") out.maxLines = x.maxLines;
+  }
+  if (typeof x.leadingTrim === "string" && x.leadingTrim !== "NONE") out.leadingTrim = x.leadingTrim;
+  const link = x.hyperlink;
+  if (link && link !== figma.mixed) out.hyperlink = plainValue(link);
   return out;
+}
+
+function roundUnitValue(v: unknown): unknown {
+  if (v && typeof v === "object" && typeof (v as { value?: unknown }).value === "number") {
+    return { ...(v as object), value: r2((v as { value: number }).value) };
+  }
+  return v;
 }
 
 /**
@@ -355,6 +555,15 @@ function compactPaint(p: Paint): Record<string, unknown> {
   if (p.type === "IMAGE") {
     out.scaleMode = p.scaleMode;
     if (p.imageHash) out.imageHash = p.imageHash;
+    // CROP's transform and TILE's factor are the crop / tile size — without
+    // them an image reads as plain FILL.
+    if (p.scaleMode === "CROP" && p.imageTransform) out.imageTransform = p.imageTransform.map((row) => row.map(r2));
+    if (p.scaleMode === "TILE" && typeof p.scalingFactor === "number") out.scalingFactor = r2(p.scalingFactor);
+    if (typeof p.rotation === "number" && p.rotation !== 0) out.rotation = p.rotation;
+    if (p.filters) {
+      const f = Object.entries(p.filters).filter(([, v]) => typeof v === "number" && v !== 0);
+      if (f.length > 0) out.filters = Object.fromEntries(f);
+    }
     return out;
   }
   return { ...(plainValue(p) as Record<string, unknown>), ...out };
@@ -375,6 +584,7 @@ function compactEffects(value: unknown): unknown {
     if ("offset" in e && e.offset) out.offset = { x: r2(e.offset.x), y: r2(e.offset.y) };
     if ("spread" in e && e.spread) out.spread = r2(e.spread);
     if ("blendMode" in e && e.blendMode !== "NORMAL") out.blendMode = e.blendMode;
+    if ("showShadowBehindNode" in e && e.showShadowBehindNode === true) out.showShadowBehindNode = true;
     const bound = plainBoundVariables((e as { boundVariables?: unknown }).boundVariables);
     if (bound && Object.keys(bound).length > 0) out.boundVariables = bound;
     return out;
@@ -440,4 +650,113 @@ function polylinePoints(node: VectorNode): Array<[number, number]> | null {
     out.push([r2(Number(m[2]) + node.x), r2(Number(m[3]) + node.y)]);
   }
   return out.length >= 2 ? out : null;
+}
+
+/** Instances whose main component one read resolves; past it they say so. */
+const MAX_INSTANCE_LOOKUPS = 1000;
+const LOOKUP_CHUNK = 50;
+
+/**
+ * Resolve what the synchronous walk could only point at, so a targeted read
+ * is self-contained for code generation:
+ *  - every collected INSTANCE gets `mainComponent: { id, name, key?, set?,
+ *    remote? }` — layer names are routinely renamed, the component is what
+ *    maps to a code component;
+ *  - every style id (`styleRefs`) and variable id (`boundVariables`, also
+ *    inside paints and effects) found in `trees` is named once in the
+ *    returned dictionary — `{ styles: { "S:…": "Color/Primary" },
+ *    variables: { "VariableID:…": { name, collection?, web? } } }` — instead
+ *    of leaving the agent to join raw ids against get_styles/get_variables
+ *    (which list LOCAL ones only, so library tokens were unresolvable).
+ * Lookups run in parallel chunks and never throw: an id that cannot be
+ * resolved is simply left out.
+ */
+export async function resolveRefs(
+  trees: unknown[],
+  refs: RefCollector,
+): Promise<Record<string, unknown> | undefined> {
+  const instances = refs.instances.slice(0, MAX_INSTANCE_LOOKUPS);
+  for (let i = 0; i < instances.length; i += LOOKUP_CHUNK) {
+    await Promise.all(
+      instances.slice(i, i + LOOKUP_CHUNK).map(async ({ node, out }) => {
+        try {
+          const main = await node.getMainComponentAsync();
+          if (!main) return;
+          const info: Record<string, unknown> = { id: main.id, name: main.name };
+          if (main.parent?.type === "COMPONENT_SET") info.set = main.parent.name;
+          const key = safe(() => main.key);
+          if (key) info.key = key;
+          if (main.remote) info.remote = true;
+          out.mainComponent = info;
+        } catch {
+          /* unresolvable — leave it out */
+        }
+      }),
+    );
+  }
+
+  const styleIds = new Set<string>();
+  const variableIds = new Set<string>();
+  collectIds(trees, styleIds, variableIds, 0);
+  const result: Record<string, unknown> = {};
+  if (refs.instances.length > MAX_INSTANCE_LOOKUPS) {
+    result.unresolvedInstances = refs.instances.length - MAX_INSTANCE_LOOKUPS;
+  }
+
+  if (styleIds.size > 0 && typeof figma.getStyleByIdAsync === "function") {
+    const styles: Record<string, string> = {};
+    await Promise.all(
+      [...styleIds].map(async (id) => {
+        const st = await figma.getStyleByIdAsync(id).catch(() => null);
+        if (st) styles[id] = st.name;
+      }),
+    );
+    if (Object.keys(styles).length > 0) result.styles = styles;
+  }
+
+  const vars = figma.variables as Partial<VariablesAPI> | undefined;
+  if (variableIds.size > 0 && vars && typeof vars.getVariableByIdAsync === "function") {
+    const variables: Record<string, unknown> = {};
+    const collections = new Map<string, Promise<VariableCollection | null>>();
+    await Promise.all(
+      [...variableIds].map(async (id) => {
+        const v = await vars.getVariableByIdAsync!(id).catch(() => null);
+        if (!v) return;
+        const info: Record<string, unknown> = { name: v.name, type: v.resolvedType };
+        const web = v.codeSyntax?.WEB;
+        if (web) info.web = web;
+        if (typeof vars.getVariableCollectionByIdAsync === "function" && v.variableCollectionId) {
+          let p = collections.get(v.variableCollectionId);
+          if (!p) {
+            p = vars.getVariableCollectionByIdAsync(v.variableCollectionId).catch(() => null);
+            collections.set(v.variableCollectionId, p);
+          }
+          const c = await p;
+          if (c) info.collection = c.name;
+        }
+        if (v.remote) info.remote = true;
+        variables[id] = info;
+      }),
+    );
+    if (Object.keys(variables).length > 0) result.variables = variables;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+function collectIds(value: unknown, styles: Set<string>, variables: Set<string>, depth: number): void {
+  if (depth > 64 || value === null || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (const v of value) collectIds(v, styles, variables, depth + 1);
+    return;
+  }
+  const o = value as Record<string, unknown>;
+  if (o.type === "VARIABLE_ALIAS" && typeof o.id === "string") variables.add(o.id);
+  const sr = o.styleRefs as Record<string, unknown> | undefined;
+  if (sr && typeof sr === "object") {
+    for (const id of Object.values(sr)) if (typeof id === "string" && id) styles.add(id);
+  }
+  for (const [k, v] of Object.entries(o)) {
+    if (k === "styleRefs") continue;
+    if (v && typeof v === "object") collectIds(v, styles, variables, depth + 1);
+  }
 }

@@ -167,12 +167,6 @@ separators; a near miss throws with the closest names — never a guess.
   name, scaleMode })\` — prefer \`filePath\` (absolute or \`~/…\`, PNG/JPEG/GIF on
   this machine) or \`imageUrl\` (public https): the SERVER reads the bytes, so
   never put base64 in your code. Dropped on a page it keeps clear of frames.
-- \`removeBackground(nodeId?, { mode?: "beside"|"replace", model?: "small"|"medium",
-  scale?, name? })\` — cuts the subject out of an image layer locally (no key,
-  no upload); no nodeId = the one selected layer. "beside" (default) adds a
-  transparent PNG right of the original; "replace" swaps an image layer's fill.
-  UNSUPPORTED_OPERATION = the optional package is not installed: tell the user
-  the hint's one-time install line, do not retry.
 
 ## SVG → editable vectors
 - Draw icons/illustrations yourself: \`create({ type: "ICON", svg, name, size?,
@@ -271,9 +265,17 @@ These change existing nodes rather than drawing new ones. See the
   one subtree, or detail:"compact"/"full" for more per-node data. Capped at
   \`maxNodes\` (3000) — \`truncated: true\` means read a subtree instead.
   \`scanNodesByTypes(types, {limit?})\` returns 200 by default (\`hasMore\`).
-- \`readSelection({ detail?, depth? })\` — deep read of the CURRENT selection in
-  one call (ids, types, bounds, text, fills). The entry point for editing what
-  the user picked: readSelection → modify → layoutAudit.
+- \`readSelection({ detail?, depth?, maxNodes? })\` — deep read of the CURRENT
+  selection in one call (ids, types, bounds, text, fills; capped at 3000
+  nodes). The entry point for editing what the user picked: readSelection →
+  modify → layoutAudit.
+- For CODE from a design, read at \`detail: "full"\` (get_node / readSelection
+  default) or \`"design"\`: it carries justify/align/wrap, FILL/HUG sizing,
+  ABSOLUTE children, min/max, stroke weight/align/dash, per-corner radii,
+  rotation, the whole text with typography and style runs (\`segments\`),
+  \`mainComponent\` on instances, \`parentLayout\` of the read root, and a
+  \`refs\` dictionary naming every style and variable id used (with the
+  variable's web code syntax when set). export_node SVG returns the markup.
 - \`getStyles()\`, \`getVariables()\`, \`getComponents({detail:"design"})\`,
   \`getComponent(componentId)\`, \`getDesignSystemKit({depth?})\`, \`getFonts(families)\`.
 - \`generateDesignMd(...)\` → \`{ markdown, fingerprint, extraction }\`. The
@@ -349,11 +351,30 @@ If it is not valid, ask the USER to paste a PAT into the plugin panel
 - \`htmlToFigma(url, { width?, selector?, parentId?, maxNodes? })\` — needs
   Playwright installed next to the server; flex → auto-layout. Any http(s)
   URL (localhost, LAN, public); CDN fonts/CSS load as in a browser.
-- \`generateImage(prompt, { provider?: "openai"|"gemini"|"flux", size?, parentId,
-  x, y, w, h })\`, \`generateSvg(prompt, { width?, height?, style?, parentId })\`
+- Which generator, in order (the plugin cannot spend Figma AI credits — the
+  Plugin API has no Figma AI):
+  1. Vector icon/illustration: write the SVG yourself and \`create({ type:
+     "ICON", svg })\` — costs nothing beyond this chat. \`generateSvg\` is for
+     clients that are not Claude.
+  2. Raster image, and the user's client also has the official Figma MCP
+     connector with an image tool (paid Figma seat): use that — it bills the
+     user's Figma AI credits, no key needed. Recipe:
+     a. generate into a scratch file of the connector (create one once,
+        reuse it for every image) so the working file stays clean;
+     b. get the image's asset URL with the connector's asset-download tool;
+     c. place it here: \`loadImage({ imageUrl }, { parentId, x, y, w, h,
+        name })\` — the server downloads it, no base64 in chat.
+     Batch several images in one figma_write loop; with many, stop well
+     inside the 120 s call budget and resume in the next call.
+  3. Otherwise (Figma Starter, no connector, or it refused — e.g. out of
+     credits): \`generateImage\` with the user's own key (BYOK). An image
+     already on disk: \`loadImage({ filePath })\`, never a local web server.
+- \`generateImage(prompt, { provider?: "openai"|"gemini"|"flux", size?,
+  transparent?, parentId, x, y, w, h })\` — \`transparent: true\` = the model cuts
+  the subject out (OpenAI only), \`generateSvg(prompt, { width?, height?, style?, parentId })\`
   (Anthropic). Keys: the plugin panel's AI Image Key field, else the server's
-  env (figma_status \`aiKeys\` lists which providers have one). Never ask for a
-  key in chat.
+  env (figma_status \`aiKeys\` lists which providers have one). No key → say
+  so and offer step 1 or 2; never ask for a key in chat.
 
 ## Deleting components and styles
 - \`delete(componentId, {force?})\` removes a COMPONENT / COMPONENT_SET. With

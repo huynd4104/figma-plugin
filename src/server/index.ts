@@ -441,8 +441,8 @@ export async function createServer(): Promise<ServerHandle> {
     },
     // The panel's AI Image Key field: RAM only, used by generateImage /
     // generateSvg (figma_write runs on the leader, so only its copy matters).
-    onAiKeys: (keys, savedAt) => {
-      aiKeys.set(keys, savedAt);
+    onAiKeys: (keys, savedAt, savedAtBy) => {
+      aiKeys.set(keys, savedAt, savedAtBy);
     },
     // Runs for the initial bridge AND any takeover replacement.
     onBridgeCreated: (bridge) => {
@@ -703,7 +703,13 @@ export async function createServer(): Promise<ServerHandle> {
   );
   const offRestStatus = restHub.onStatus((status) => liveBridge()?.broadcast({ type: "rest_status", status }));
   const offRestEvent = restHub.onEvent((e) => liveBridge()?.broadcast(e));
-  const offAiKeys = aiKeys.onChange(() => liveBridge()?.broadcast({ type: "ai_status", status: aiStatus() }));
+  const offAiKeys = aiKeys.onChange(() => {
+    try {
+      liveBridge()?.broadcast({ type: "ai_status", status: aiStatus() });
+    } catch {
+      /* best effort: never let a status broadcast throw into the caller */
+    }
+  });
 
   const ctx: ToolContext = { runValidated, runWrite, sessions, diagnostics, designIndex: DesignIndex.fromEnv() };
 
@@ -855,10 +861,25 @@ function imageResult(result: unknown): CallToolResult | null {
   };
 }
 
+/**
+ * An SVG export handed to the agent as the markup itself. As base64 it was a
+ * third bigger and unreadable — and the markup is exactly what design-to-code
+ * wants (paths, viewBox, fills) to inline an icon.
+ */
+function svgText(result: unknown): Record<string, unknown> | null {
+  if (!result || typeof result !== "object") return null;
+  const r = result as Record<string, unknown>;
+  if (String(r["format"] ?? "").toUpperCase() !== "SVG" || typeof r["base64"] !== "string") return null;
+  const { base64, ...rest } = r;
+  return { ...rest, svg: Buffer.from(base64 as string, "base64").toString("utf8") };
+}
+
 /** Wrap a successful result as an MCP tool result (markdown string, image, or JSON). */
 export function toToolResult(result: unknown): CallToolResult {
   const img = imageResult(result);
   if (img) return img;
+  const svg = svgText(result);
+  if (svg) return { content: [{ type: "text", text: JSON.stringify(svg) }] };
   // A warnings-wrapped result ({ result, warnings }) can still hold an image.
   if (result && typeof result === "object" && "result" in (result as object) && "warnings" in (result as object)) {
     const inner = imageResult((result as { result: unknown }).result);

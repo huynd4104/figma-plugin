@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { executeWrite } from "../../src/server/executor.js";
 import { SessionRegistry } from "../../src/server/session.js";
+import { ErrorCode, OpError } from "../../src/server/errors.js";
 import type { AnyOperation as Operation, BridgeResponse } from "../../src/shared/protocol.js";
 
 /** A fake op runner that records calls and returns canned results. */
@@ -394,6 +395,31 @@ describe("executor batch chunking + partial errors", () => {
     expect(out.failed).toBe(0);
     expect(chunkSizes).toEqual([20, 20, 5]);
     expect(out.results.map((r) => r.index)).toEqual([...Array(N).keys()]);
+  });
+
+  it("a chunk that fails in TRANSPORT keeps the report of the chunks already committed (review 2026-12-01)", async () => {
+    const sessions = new SessionRegistry();
+    let call = 0;
+    const runOp = async (_op: Operation, params: Record<string, unknown>): Promise<BridgeResponse> => {
+      const ops = (params["ops"] as unknown[]) ?? [];
+      if (++call === 2) {
+        // What the bridge does on a timeout / reconnect: reject, not ok:false.
+        throw new OpError(ErrorCode.PLUGIN_TIMEOUT, "Plugin did not answer batch.", "It may have completed.");
+      }
+      return okRes({ items: ops.map((_, i) => ({ ok: true, result: { id: `9:${i}` } })) });
+    };
+    const code = `
+      const ops = Array.from({ length: 45 }, (_, i) => ({ op: "create", params: { type: "FRAME" } }));
+      return await figma.batch(ops);
+    `;
+    const res = await executeWrite(code, sessions.get(), { runOp });
+    expect(res.ok).toBe(true);
+    const out = res.result as { total: number; ok: number; failed: number; results: Array<{ index: number; ok: boolean; error?: { message: string; hint?: string } }> };
+    expect(out.ok).toBe(20); // chunk 1 landed and says so
+    expect(out.results).toHaveLength(45);
+    expect(out.results[20]!.error!.hint).toMatch(/MAY have been applied/);
+    expect(out.results[44]!.error!.message).toMatch(/Not sent/);
+    expect(call).toBe(2); // stopped: chunk 3 was not sent into a broken connection
   });
 
   it("resultDetail:'ids' trims each successful item's result to just its id", async () => {

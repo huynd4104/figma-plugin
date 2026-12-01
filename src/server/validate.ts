@@ -330,9 +330,7 @@ const OP_SCHEMAS: Partial<Record<Operation, z.ZodTypeAny>> = {
   // The plugin draws the svg; `name` only labels the layer. figma.loadIcon()
   // fetches the svg server-side and always sends both.
   load_icon: z.object({ svg: z.string().min(1), name: z.string().optional() }).passthrough(),
-  // replaceId / besideId: removeBackground's placement (an existing node).
-  load_image: z.object({ replaceId: nodeId.optional(), besideId: nodeId.optional() }).passthrough()
-    .refine((p) => !(p.replaceId && p.besideId), { message: "load_image takes replaceId OR besideId, not both." }),
+  load_image: z.object({}).passthrough(),
   batch: z
     .object({ ops: z.array(z.object({ op: z.string(), params: z.record(z.string(), z.unknown()) })).min(1) })
     .passthrough(),
@@ -436,7 +434,21 @@ const OP_SCHEMAS: Partial<Record<Operation, z.ZodTypeAny>> = {
     })
     .passthrough(),
   // Deep read of the current selection in one call.
-  read_selection: params,
+  read_selection: z
+    .object({
+      detail: z.string().optional(),
+      depth: z.number().int().min(0).max(12).optional(),
+      maxNodes: z.number().int().min(1).max(20000).optional(),
+    })
+    .passthrough(),
+  get_design_context: z
+    .object({
+      nodeId: nodeId.optional(),
+      detail: z.string().optional(),
+      depth: z.number().int().min(0).max(12).optional(),
+      maxNodes: z.number().int().min(1).max(20000).optional(),
+    })
+    .passthrough(),
 
   // ---- components and instances ----
   // A component is named by name, id or library key; the plugin resolves it.
@@ -693,6 +705,8 @@ export function validateOperation(op: string, rawParams: unknown): ValidatedOp {
     );
   }
 
+  normalizeDashIds(baseParsed.data as Record<string, unknown>);
+
   // Generic nodeId presence check (covers ops without a dedicated schema).
   if (needsNodeId[operation] && !OP_SCHEMAS[operation]) {
     const nid = (baseParsed.data as Record<string, unknown>)["nodeId"];
@@ -721,6 +735,23 @@ export function validateOperation(op: string, rawParams: unknown): ValidatedOp {
   }
 
   return { op: operation, params: baseParsed.data as Record<string, unknown> };
+}
+
+/** A node id in a Figma link's dash form ("12-345", "I12-345;6-7"). */
+const DASH_ID = /^I?\d+-\d+(;\d+-\d+)*$/;
+const ID_KEYS = ["nodeId", "id", "parentId"] as const;
+
+/**
+ * Agents copy ids out of Figma links, which write "12-345"; the Plugin API
+ * only knows "12:345", so the dash form came back NODE_NOT_FOUND with a hint
+ * about ids changing between sessions. Rewritten here, at the one choke point
+ * every op passes through. Only the exact dash shape is touched — names and
+ * anything else are left alone.
+ */
+function normalizeDashIds(p: Record<string, unknown>): void {
+  const fix = (v: unknown) => (typeof v === "string" && DASH_ID.test(v.trim()) ? v.trim().replace(/-/g, ":") : v);
+  for (const k of ID_KEYS) if (k in p) p[k] = fix(p[k]);
+  if (Array.isArray(p.nodeIds)) p.nodeIds = p.nodeIds.map(fix);
 }
 
 function hintFor(op: Operation): string {

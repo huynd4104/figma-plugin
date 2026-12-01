@@ -47,7 +47,7 @@ import {
   type HostResolver,
 } from "./security.js";
 import type { Session } from "./session.js";
-import { validateOperation, isReadOp } from "./validate.js";
+import { validateOperation, isReadOp, isWriteOp } from "./validate.js";
 import { loadIconSvg, searchIcons as searchIconsSvc, type Fetcher, type IconLibrary } from "./icons.js";
 import { runUserflow } from "./userflow.js";
 import { translateProps, type ComponentMap, type Translated } from "../shared/component-map.js";
@@ -58,8 +58,7 @@ import { getComments, getVersions, postComment } from "./rest-features.js";
 import { capturePage, type PlaywrightLoader } from "./html-capture.js";
 import { domToFigma } from "../shared/html-to-figma.js";
 import { generateImage, generateSvg, loadByokConfig, type AiFetch, type ByokConfig } from "./byok.js";
-import { readImageFile } from "./image-file.js";
-import { loadBackgroundRemover, removeBackgroundPng, type BackgroundRemover } from "./bg-removal.js";
+import { looksLikeImagePath, readImageFile } from "./image-file.js";
 import { mapToCodeConnect, parseCodeConnect, codeConnectToMap, type ParsedCodeConnect } from "../shared/code-connect.js";
 import { mkdir, writeFile, readFile, readdir } from "node:fs/promises";
 import { join, resolve, relative, isAbsolute } from "node:path";
@@ -116,8 +115,6 @@ export interface ExecutorDeps {
   byok?: ByokConfig;
   /** Injectable for tests — the personal access token for the REST fallback (default: FIGMA_TOKEN). */
   figmaToken?: string;
-  /** Injectable for tests — removeBackground's remover (default: @imgly/background-removal-node, if installed). */
-  bgRemover?: BackgroundRemover;
 }
 
 export interface WriteResult {
@@ -1160,39 +1157,6 @@ function buildFigmaProxy(
   proxy["loadImage"] = async (source: unknown, opts?: Record<string, unknown>) =>
     call("load_image", await loadImageParams(source, opts, deps));
 
-  // removeBackground: the plugin renders the node, this process cuts the
-  // subject out locally (optional @imgly/background-removal-node), the plugin
-  // places the transparent PNG beside the original (or into it). One call;
-  // the bytes never reach the agent.
-  proxy["removeBackground"] = async (target?: unknown, opts?: Record<string, unknown>) => {
-    const o = { ...(isObj(target) ? target : {}), ...(isObj(opts) ? opts : {}) };
-    let nodeId = typeof target === "string" && target ? target : typeof o.nodeId === "string" ? o.nodeId : typeof o.id === "string" ? o.id : "";
-    const mode = o.mode === undefined || o.mode === "beside" ? "beside" : o.mode === "replace" ? "replace" : null;
-    if (!mode) throw new OpError(ErrorCode.INVALID_PARAMS, `removeBackground mode must be "beside" or "replace".`, '"beside" (default) keeps the original; "replace" swaps the image fill of an image layer.');
-    const model = o.model === "small" ? "small" : "medium";
-    const scale = typeof o.scale === "number" && Number.isFinite(o.scale) ? Math.max(0.5, Math.min(4, o.scale)) : 1;
-    // Load the remover FIRST: a missing package must not cost a render.
-    const remover = deps.bgRemover ?? (await loadBackgroundRemover());
-    if (!nodeId) {
-      const r = (await call("get_selection", { detail: "sparse" })) as { selection?: Array<{ id: string; name: string }> };
-      const sel = r.selection ?? [];
-      if (sel.length === 0) throw new OpError(ErrorCode.INVALID_PARAMS, "Nothing is selected in Figma and no nodeId was given.", "Ask the user to select the image layer, or pass removeBackground(nodeId).");
-      if (sel.length > 1) {
-        throw new OpError(ErrorCode.INVALID_PARAMS, `${sel.length} layers are selected; removeBackground works on one.`, `Pass one id: ${sel.slice(0, 5).map((n) => `${n.id} (${n.name})`).join(", ")}.`);
-      }
-      nodeId = sel[0]!.id;
-    }
-    const started = Date.now();
-    const rendered = (await call("export_node", { nodeId, format: "PNG", scale })) as { base64?: string };
-    if (typeof rendered?.base64 !== "string" || !rendered.base64) throw new OpError(ErrorCode.INTERNAL, "The plugin returned no render of the node.", "Check the node is visible and has a size.");
-    const cut = await removeBackgroundPng(new Uint8Array(Buffer.from(rendered.base64, "base64")), remover, { model, ...(deps.signal ? { signal: deps.signal } : {}) });
-    const placed = (await call("load_image", {
-      base64: Buffer.from(cut).toString("base64"),
-      ...(typeof o.name === "string" ? { name: o.name } : {}),
-      ...(mode === "replace" ? { replaceId: nodeId } : { besideId: nodeId }),
-    })) as Record<string, unknown>;
-    return { ...(isObj(placed) ? placed : {}), mode, sourceId: nodeId, model, ms: Date.now() - started };
-  };
 
   // exportAssets: render many nodes and write them into the codebase. The
   // plugin renders (exportAsync — local, no rate limit); the SERVER writes the
@@ -1214,8 +1178,12 @@ function buildFigmaProxy(
         // file would happily export a node with the same id from the wrong file.
         const channels = (await call("list_channels", {})) as unknown[];
         if (Array.isArray(channels) && channels.length) {
-          const info = (await call("get_document_info", {})) as { fileName?: string };
-          linkFileMatches = !!link.slug && fileNameKey(info?.fileName ?? "") === fileNameKey(link.slug);
+          const info = (await call("get_document_info", {})) as { fileName?: string; fileKey?: string | null };
+          // The window's own key decides; its NAME only when it reports none
+          // (two open "Untitled" files are different files).
+          linkFileMatches = info?.fileKey
+            ? info.fileKey === link.fileKey
+            : !!link.slug && fileNameKey(info?.fileName ?? "") === fileNameKey(link.slug);
         } else linkFileMatches = false;
         o.source = linkFileMatches ? "plugin" : "rest";
       }
@@ -1439,8 +1407,9 @@ function buildFigmaProxy(
       ...(typeof o.size === "string" ? { size: o.size } : {}),
       ...(typeof o.quality === "string" ? { quality: o.quality } : {}),
       ...(o.provider !== undefined ? { provider: o.provider } : {}),
+      ...(o.transparent === true ? { transparent: true } : {}),
     }, deps.byok ?? loadByokConfig(), deps.aiFetch, deps.signal);
-    const { size: _s, quality: _q, provider: _p, ...place } = o;
+    const { size: _s, quality: _q, provider: _p, transparent: _t, ...place } = o;
     const placed = (await call("load_image", { base64: img.base64, name: typeof o.name === "string" ? o.name : String(prompt).slice(0, 60), ...place })) as Record<string, unknown>;
     return { ...(isObj(placed) ? placed : {}), provider: img.provider, model: img.model, size: img.size };
   };
@@ -1871,7 +1840,7 @@ async function resolveImageSource(source: unknown, deps: ExecutorDeps): Promise<
     );
   }
   if (/^https?:\/\//i.test(source)) return fetchImageAsBase64(source, deps);
-  if (/^file:\/\//i.test(source)) return (await readImageFile(source)).base64;
+  if (/^file:\/\//i.test(source) || looksLikeImagePath(source)) return (await readImageFile(source)).base64;
   if (source.startsWith("data:")) {
     const comma = source.indexOf(",");
     return comma >= 0 ? source.slice(comma + 1) : source;
@@ -1950,7 +1919,9 @@ async function resolveBatchItemParams(
 ): Promise<Record<string, unknown>> {
   if (op === "load_image") {
     const { source, url, base64, ...rest } = params;
-    if (typeof rest.filePath === "string" || typeof rest.imageUrl === "string") return loadImageParams(params, undefined, deps);
+    // Any filePath / imageUrl — a wrong type gets loadImageParams' clear error,
+    // not the plugin's "requires base64".
+    if (rest.filePath !== undefined || rest.imageUrl !== undefined) return loadImageParams(params, undefined, deps);
     const src = base64 ?? source ?? url;
     if (typeof src !== "string") return params;
     // Raw base64 needs nothing; a URL, file:// or data: URI goes through loadImage's path.
@@ -2326,14 +2297,51 @@ async function runBatch(
     // audits, screenshots) needs what its items would each get on their own.
     // The plugin pings progress after every item, which resets the timer too.
     const chunkTimeoutMs = runnable.reduce((sum, it) => sum + (OP_TIMEOUTS[it.op] ?? DEFAULT_OP_TIMEOUT_MS), 0);
-    const res = await deps.runOp(
-      "batch",
-      {
-        ops: runnable.map((it) => ({ op: it.op, params: it.params })),
-        chunk: { index: chunkIndex, total: chunkTotal },
-      },
-      { timeoutMs: chunkTimeoutMs },
-    );
+    let res: BridgeResponse;
+    try {
+      res = await deps.runOp(
+        "batch",
+        {
+          ops: runnable.map((it) => ({ op: it.op, params: it.params })),
+          chunk: { index: chunkIndex, total: chunkTotal },
+        },
+        { timeoutMs: chunkTimeoutMs },
+      );
+    } catch (err) {
+      // A transport failure (timeout, reconnect, leader gone) REJECTS rather
+      // than returning ok:false. Letting it escape threw away the report of
+      // every chunk already committed in Figma — the agent saw one error,
+      // could not tell what had landed, and a retry duplicated up to 100
+      // nodes. Keep the report: this chunk's items carry the error (its hint
+      // says whether they may have landed), later chunks were never sent.
+      const e = toBridgeError(err);
+      for (const it of runnable) {
+        results.push({
+          index: it.index,
+          ok: false,
+          error: {
+            code: e.code,
+            message: e.message,
+            hint:
+              (isWriteOp(it.op) ? "This item MAY have been applied before the failure — check the canvas before retrying it. " : "") +
+              (e.hint ?? ""),
+          },
+        });
+      }
+      for (let index = start + BATCH_CHUNK_SIZE; index < total; index++) {
+        results.push({
+          index,
+          ok: false,
+          error: {
+            code: e.code,
+            message: "Not sent: an earlier chunk of this batch failed in transport.",
+            hint: "Nothing was done for this item — it is safe to send again once figma_status shows the plugin connected.",
+          },
+        });
+      }
+      warnings.push(`batch stopped at chunk ${chunkIndex + 1}/${chunkTotal}: ${e.message} Items before index ${start} completed; see results for the rest.`);
+      break;
+    }
     // Dedupe: the same safe-default warning fires on every node of a large
     // draw, and N identical copies teach the agent nothing the first one did
     // not — they just cost tokens.

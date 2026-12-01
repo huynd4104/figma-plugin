@@ -40,14 +40,26 @@ interface TextStyleSpec {
  * Parse "150%" | number(px) | "auto" | {unit, value} into a Figma LineHeight.
  * Bad shapes throw (never silently dropped).
  */
+/**
+ * A unitless lineHeight this small is a CSS multiplier (`line-height: 1.5`),
+ * never a pixel value — a 1.5px line stacks every line of a paragraph on top
+ * of the first. Read as a percentage instead.
+ */
+const LINE_HEIGHT_MULTIPLIER_MAX = 4;
+
 export function parseLineHeight(v: unknown): LineHeight {
   if (v === "auto" || v === "AUTO") return { unit: "AUTO" };
-  if (typeof v === "number" && isFinite(v) && v >= 0) {
-    return { unit: "PIXELS", value: v };
-  }
   if (typeof v === "string") {
-    const m = v.trim().match(/^(\d+(?:\.\d+)?)%$/);
-    if (m) return { unit: "PERCENT", value: Number(m[1]) };
+    const t = v.trim();
+    const pct = t.match(/^(\d+(?:\.\d+)?)%$/);
+    if (pct) return { unit: "PERCENT", value: Number(pct[1]) };
+    const px = t.match(/^(\d+(?:\.\d+)?)px$/i);
+    if (px) return { unit: "PIXELS", value: Number(px[1]) };
+    if (/^\d+(?:\.\d+)?$/.test(t)) v = Number(t);
+  }
+  if (typeof v === "number" && isFinite(v) && v >= 0) {
+    if (v > 0 && v <= LINE_HEIGHT_MULTIPLIER_MAX) return { unit: "PERCENT", value: Math.round(v * 10000) / 100 };
+    return { unit: "PIXELS", value: v };
   }
   if (typeof v === "object" && v !== null && "unit" in v) {
     const o = v as { unit: unknown; value?: unknown };
@@ -57,17 +69,24 @@ export function parseLineHeight(v: unknown): LineHeight {
       return { unit, value: o.value } as LineHeight;
     }
   }
-  throw new Error(
-    `Invalid lineHeight ${JSON.stringify(v)}. Use a number (px), "150%", "auto", or {unit, value}.`,
+  throw err(
+    ErrorCode.INVALID_PARAMS,
+    `Invalid lineHeight ${JSON.stringify(v)}.`,
+    `Use a number of px (24), a multiplier ≤ ${LINE_HEIGHT_MULTIPLIER_MAX} (1.5 → 150%), "24px", "150%", "auto", or {unit, value}.`,
   );
 }
 
-/** Parse number(px) | "2%" | {unit, value} into a Figma LetterSpacing. */
 export function parseLetterSpacing(v: unknown): LetterSpacing {
   if (typeof v === "number" && isFinite(v)) return { unit: "PIXELS", value: v };
   if (typeof v === "string") {
-    const m = v.trim().match(/^(-?\d+(?:\.\d+)?)%$/);
-    if (m) return { unit: "PERCENT", value: Number(m[1]) };
+    const t = v.trim();
+    const pct = t.match(/^(-?\d+(?:\.\d+)?)%$/);
+    if (pct) return { unit: "PERCENT", value: Number(pct[1]) };
+    const px = t.match(/^(-?\d+(?:\.\d+)?)px$/i);
+    if (px) return { unit: "PIXELS", value: Number(px[1]) };
+    // CSS em → Figma percent of the font size (0.02em = 2%).
+    const em = t.match(/^(-?\d+(?:\.\d+)?)em$/i);
+    if (em) return { unit: "PERCENT", value: Math.round(Number(em[1]) * 10000) / 100 };
   }
   if (typeof v === "object" && v !== null && "unit" in v) {
     const o = v as { unit: unknown; value?: unknown };
@@ -76,8 +95,10 @@ export function parseLetterSpacing(v: unknown): LetterSpacing {
       return { unit, value: o.value } as LetterSpacing;
     }
   }
-  throw new Error(
-    `Invalid letterSpacing ${JSON.stringify(v)}. Use a number (px), "2%", or {unit, value}.`,
+  throw err(
+    ErrorCode.INVALID_PARAMS,
+    `Invalid letterSpacing ${JSON.stringify(v)}.`,
+    'Use a number of px (0.5), "0.5px", "2%", "0.02em", or {unit, value}.',
   );
 }
 

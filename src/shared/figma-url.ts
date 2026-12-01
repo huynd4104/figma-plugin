@@ -18,14 +18,28 @@ export interface FigmaLink {
   nodeId?: string;
   /** The file-name slug from the path ("Glass-Liquid---ArtMate-IOS-Copy"), when present. */
   slug?: string;
+  /** The raw node-id when one was present but not a node id. */
+  invalidNodeId?: string;
 }
 
-const KINDS = new Set(["file", "design", "proto", "board", "slides", "make"]);
+/**
+ * "12-345" / "12:345" / "I12-345;6-7" → the Plugin API's "12:345" form;
+ * null when it is not a node id. Only the LEADING id counts, so trailing junk
+ * from a pasted link ("12-345)", "12-345,13-1") still names the node.
+ */
+export function normalizeNodeId(value: string): string | null {
+  const m = value.trim().match(/^(I?\d+[-:]\d+(?:;\d+[-:]\d+)*)/);
+  if (!m) return null;
+  return m[1]!.replace(/(\d)-(\d)/g, "$1:$2");
+}
+
+const KINDS = new Set(["file", "design", "proto", "board", "slides", "make", "site", "buzz"]);
 
 /** Parse a Figma link; null when the string is not one. */
 export function parseFigmaLink(input: unknown): FigmaLink | null {
   if (typeof input !== "string") return null;
-  const raw = input.trim();
+  // A link pasted from markdown or prose: <…>, (…), a trailing "." or ")".
+  const raw = input.trim().replace(/^<(.*)>$/, "$1").replace(/[)\].,;:!?'">]+$/, "");
   if (!/^https?:\/\//i.test(raw)) return null;
   let url: URL;
   try {
@@ -45,13 +59,20 @@ export function parseFigmaLink(input: unknown): FigmaLink | null {
   }
   if (!/^[A-Za-z0-9]+$/.test(fileKey)) return null;
   const out: FigmaLink = { fileKey };
-  if (rest[0]) out.slug = decodeURIComponent(rest[0]);
-  const node = url.searchParams.get("node-id");
+  if (rest[0]) {
+    try {
+      out.slug = decodeURIComponent(rest[0]);
+    } catch {
+      out.slug = rest[0]; // malformed %-escape in the name: keep it raw
+    }
+  }
+  const node = url.searchParams.get("node-id") ?? url.searchParams.get("starting-point-node-id");
   if (node) {
-    // Links write "12-345"; older ones "12:345" (URL-encoded or not). Nested
-    // instance ids ("I12-345;6-7") keep their structure.
-    const id = node.replace(/(\d)-(\d)/g, "$1:$2");
-    if (/^I?\d+:\d+(;\d+:\d+)*$/.test(id)) out.nodeId = id;
+    const id = normalizeNodeId(node);
+    if (id) out.nodeId = id;
+    // A node-id that is there but unreadable must not silently become "the
+    // whole page": the caller asked about ONE node.
+    else out.invalidNodeId = node;
   }
   return out;
 }

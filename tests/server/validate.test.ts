@@ -315,3 +315,18 @@ describe("validateOperation — token export/import", () => {
     ).not.toThrow();
   });
 });
+
+describe("dash-form node ids (review 2026-12-01)", () => {
+  it("rewrites a Figma-link id to the Plugin API form at the choke point", () => {
+    expect(validateOperation("get_node", { nodeId: "12-345" }).params.nodeId).toBe("12:345");
+    expect(validateOperation("get_nodes", { nodeIds: ["1-2", "I3-4;5-6", "7:8"] }).params.nodeIds).toEqual(["1:2", "I3:4;5:6", "7:8"]);
+  });
+  it("leaves anything that is not exactly a dash id alone", () => {
+    expect(validateOperation("get_node", { nodeId: "Header-2" }).params.nodeId).toBe("Header-2");
+  });
+  it("bounds read_selection / get_design_context budgets", () => {
+    expect(() => validateOperation("read_selection", { maxNodes: 1e9 })).toThrow(/Invalid params/);
+    expect(() => validateOperation("get_design_context", { depth: 99 })).toThrow(/Invalid params/);
+    expect(validateOperation("get_design_context", { detail: "full", depth: 4 }).params.depth).toBe(4);
+  });
+});
