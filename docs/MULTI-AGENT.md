@@ -51,7 +51,7 @@ Agent **không** hỏi user bấm Connect. Đọc `figma_status.channels` (file,
 
 - **Khác file** (Klopop vs figma-plugin-test) → mỗi file một channel, **chạy song song**.
 - **Cùng file, khác page**, mỗi page một cửa sổ (Window → New window) → song song. Pass page (e.g. `"Flows"`).
-- **Cùng file + cùng page** → xếp hàng trên một cửa sổ (Plugin API không chịu hai mutation chồng).
+- **Cùng file + cùng page, mỗi agent một góc** → mở page đó thêm cửa sổ (Window → New window, bật plugin ở mỗi cửa sổ). Agent mới tự vào cửa sổ ít agent nhất và giữ nguyên cửa sổ đó → song song thật. Chỉ một cửa sổ thì các agent xếp hàng trên nó (vẫn khá nhanh: agent nghĩ ~80% thời gian, plugin rảnh). Giao mỗi agent một section riêng — hai agent sửa cùng một node thì bản sau đè bản trước, và node agent kia vừa tạo có thể trễ một chút mới thấy.
 
 Cửa sổ user vừa click (`focused`) là default cho session mới chưa truyền `file`. `channel` id vẫn dùng được, không bắt buộc.
 

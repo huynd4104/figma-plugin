@@ -386,7 +386,7 @@ If it is not valid, ask the USER to paste a PAT into the plugin panel
   round-trip): \`[{channel, plugin:{fileName,pageName,...}, queueLength}]\`.
 
 ## Channels (multiple Figma windows)
-Each Figma window running the plugin joins a **channel**. With ONE window you never think about this. With SEVERAL, pass \`file\` (and \`page\` if the same file is open twice) — fuzzy names are fine, and the session remembers after the first call. Different files, and different pages that each have a window, run in parallel. Same page queues. A brand-new session with no hint follows the focused window (the one the user last clicked). Opaque \`channel\` ids still work. Do not ask the user to click Connect.
+Each Figma window running the plugin joins a **channel**. With ONE window you never think about this. With SEVERAL, pass \`file\` (and \`page\` if the same file is open twice) — fuzzy names are fine, and the session remembers after the first call. Windows run in parallel, one queue each — different files, different pages, or a second window of the same page (Window → New window): agents spread across those twins, and each keeps its own. A brand-new session with no hint follows the focused window (the one the user last clicked). Opaque \`channel\` ids still work. Do not ask the user to click Connect.
 \`AMBIGUOUS_CHANNEL\` / \`CHANNEL_NOT_FOUND\` errors list the open files in their hint.
 
 ## Sessions
