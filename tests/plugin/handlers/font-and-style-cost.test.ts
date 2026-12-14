@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { applyTextStyleToNode, resolveTextStyle, setupTextStyles } from "../../../src/plugin/handlers/styles.js";
 import { setText } from "../../../src/plugin/handlers/text.js";
-import { preloadDiagramFonts } from "../../../src/plugin/diagram-apply.js";
 import { makeContext } from "../../../src/plugin/context.js";
 
 /**
@@ -51,15 +50,6 @@ describe("text styles", () => {
       await applyTextStyleToNode({ setTextStyleIdAsync: vi.fn(async () => {}) } as any, style);
     }
     expect((globalThis as any).figma.loadFontAsync).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("diagram fonts", () => {
-  it("are loaded once per face, however many diagrams are drawn", async () => {
-    const warn = vi.fn();
-    await preloadDiagramFonts({ warn }, "Inter");
-    await preloadDiagramFonts({ warn }, "Inter");
-    expect((globalThis as any).figma.loadFontAsync).toHaveBeenCalledTimes(4);
   });
 });
 

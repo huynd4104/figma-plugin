@@ -16,8 +16,7 @@ import { READ_OPERATIONS } from "../../src/shared/protocol.js";
  * section that had been renamed out from under them. Four `figma_read`
  * operations shipped with no row in the reference table at all.
  *
- * `skills/` has had this guard since it shipped (see skills-claims.test.ts);
- * `docs/` did not, which is why `docs/` is what rotted. So the same rule the
+ * `docs/` had no guard, which is why it is what rotted. So the same rule the
  * kit preaches applies here: a sentence that says "call this" has to point at
  * something real, and a test has to say so.
  */
@@ -32,7 +31,9 @@ const readmeEn = read("README.en.md");
 const arch = read("ARCHITECTURE.md");
 
 /** Tool names that once existed. Naming one as callable is the bug. */
-const RETIRED = ["figma_userflow", "figma_flowchart"];
+// figma_diagram (and the nine diagram kinds behind it) was removed: this build
+// is for UI work only, and its definition was two thirds of the tool list.
+const RETIRED = ["figma_userflow", "figma_flowchart", "figma_diagram"];
 
 /** First column of a `| \`figma_x\` | …` table row. */
 function tableRows(body: string): string[] {
@@ -48,55 +49,6 @@ describe("the shipped docs", () => {
   it("lists every tool — and only the tools that exist — in the README and ARCHITECTURE tables", () => {
     expect(tableRows(readme)).toEqual(TOOL_NAMES);
     expect(tableRows(arch)).toEqual(TOOL_NAMES);
-  });
-
-  it("counts the diagram kinds correctly, in words", () => {
-    // Both files say the number in PROSE — "eight diagram kinds", "Eight
-    // kinds behind one `type`" — and prose is what rots when a kind lands.
-    // Both were a kind behind within an hour of sitemap shipping, and
-    // nothing failed: the tables they sit beside were still right.
-    const kinds = ((): string[] => {
-      const tool = TOOLS.find((t) => t.name === "figma_diagram")!;
-      const schema = tool.inputSchema as { properties?: { type?: { enum?: string[] } } };
-      return schema.properties?.type?.enum ?? [];
-    })();
-    const WORD = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
-    const n = WORD[kinds.length]!;
-    // The claim sites are NAMED, not pattern-matched. A regex for "<word>
-    // kinds" also catches "write handlers fall into two kinds", which is
-    // true and about something else — a guard that cries wolf gets deleted.
-    // The cost is that a NEW sentence claiming a count is not covered until
-    // somebody adds it here, which is the honest trade.
-    const CLAIMS: Array<[string, string, string]> = [
-      ["README.en.md", readmeEn, `**${n}** diagram kinds`],
-      ["ARCHITECTURE.md", arch, `${n[0]!.toUpperCase()}${n.slice(1)} kinds behind one \`type\``],
-      [
-        "ARCHITECTURE.md",
-        arch,
-        // "the other" — every kind but the userflow the paragraph describes.
-        `The other ${WORD[kinds.length - 1]!} kinds share that split`,
-      ],
-    ];
-    for (const [rel, body, claim] of CLAIMS) {
-      expect(body, `${rel} no longer says "${claim}" — there are ${kinds.length} kinds now`).toContain(
-        claim,
-      );
-    }
-  });
-
-  it("names every diagram kind where it lists them, and no kind that does not exist", () => {
-    const tool = TOOLS.find((t) => t.name === "figma_diagram")!;
-    const kinds = (tool.inputSchema as { properties?: { type?: { enum?: string[] } } })
-      .properties?.type?.enum ?? [];
-    for (const [rel, body] of [
-      ["README.md", readme],
-      ["ARCHITECTURE.md", arch],
-      ["docs/TOOLS.md", tools],
-    ] as const) {
-      for (const k of kinds) {
-        expect(body, `${rel} never mentions the "${k}" kind`).toContain(k);
-      }
-    }
   });
 
   it("lists exactly the figma_docs sections that exist, wherever it lists them", () => {
@@ -128,7 +80,7 @@ describe("the shipped docs", () => {
           if (!line.includes(dead)) continue;
           // The one legitimate mention is a migration note that says so.
           expect(
-            /\b0\.1\.0\b|was a separate tool|renamed?\b/.test(line),
+            /\b0\.1\.0\b|was a separate tool|renamed?\b|removed\b/.test(line),
             `${rel} names the retired ${dead} without saying it is retired:\n  ${line.trim()}`,
           ).toBe(true);
         }
@@ -142,15 +94,9 @@ describe("the shipped docs", () => {
     expect(missing, "read operations with no row in the reference table").toEqual([]);
   });
 
-  it("documents every figma_docs section and every diagram type", () => {
+  it("documents every figma_docs section", () => {
     for (const section of DOC_SECTION_NAMES) {
       expect(tools, `figma_docs section "${section}" is not listed`).toContain(`\`${section}\``);
-    }
-    const schema = TOOLS.find((t) => t.name === "figma_diagram")!.inputSchema as {
-      properties?: { type?: { enum?: string[] } };
-    };
-    for (const kind of schema.properties?.type?.enum ?? []) {
-      expect(tools, `diagram type "${kind}" has no section`).toContain(`### \`type: "${kind}"\``);
     }
   });
 

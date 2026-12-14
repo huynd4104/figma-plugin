@@ -24,8 +24,8 @@ describe("what a timed-out operation tells the caller", () => {
     const hint = src.slice(src.indexOf("mutates(op)"), src.indexOf("The Figma plugin did not respond in time"));
     expect(hint).toContain("NOT cancelled");
     expect(hint).toContain("Do NOT simply retry");
-    expect(hint).toContain("get_page_model");
-    expect(hint).toContain("update");
+    expect(hint).toContain("search_nodes");
+    expect(hint).toContain("modify it");
   });
 
   it("treats every write operation as one that may have landed", async () => {
@@ -33,7 +33,7 @@ describe("what a timed-out operation tells the caller", () => {
     // Driven off WRITE_OPERATIONS, so a new write op is covered the day it is
     // added rather than the day somebody remembers this file.
     expect(src).toContain("new Set<string>(WRITE_OPERATIONS as readonly string[])");
-    for (const op of ["create_sequence", "create_userflow", "delete", "modify"]) {
+    for (const op of ["create", "instantiate", "delete", "modify"]) {
       expect(WRITE_OPERATIONS as readonly string[]).toContain(op);
     }
   });

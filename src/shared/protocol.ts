@@ -14,7 +14,11 @@
 //     (with savedAt) after `assigned`; FigJam sections store their model.
 // v9: AI keys from the panel (set_ai_keys, ai_status); load_image / load_icon
 //     keep clear of the canvas.
-export const PROTOCOL_VERSION = 9;
+// v10: set_variable_mode, get_annotations / set_annotations, find_usages;
+//      Dev Mode windows are read-only.
+// v11: the diagram ops are gone (create_userflow … create_sitemap, reflow_diagram,
+//      create_board, create_figjam_diagram, get_diagram_spec, get_page_model).
+export const PROTOCOL_VERSION = 11;
 
 /** Default bridge port; server falls back to +1..+9 when busy. */
 export const DEFAULT_PORT = 38470;
@@ -46,12 +50,6 @@ export const READ_OPERATIONS = [
   "layout_audit",
   // Selection-first editing: deep read of the current selection in one call.
   "read_selection",
-  // The MODEL a drawn diagram was made from, read back off its frame — so a
-  // finding can be fixed with a patch instead of re-sending the whole spec.
-  "get_diagram_spec",
-  // Every model the page holds, so the tools can ask whether the diagrams on
-  // it agree with each other — a question no single-diagram checker can put.
-  "get_page_model",
   // Components: search by name, and what an instance changed.
   "find_component",
   "get_instance_overrides",
@@ -62,6 +60,10 @@ export const READ_OPERATIONS = [
   "check_component_map",
   // Figma Slides: the deck's slide grid.
   "get_slides",
+  // Dev Mode annotations on a subtree / the page.
+  "get_annotations",
+  // Who uses a variable / style / component (impact before a change).
+  "find_usages",
 ] as const;
 
 /** Write operations executed by the plugin. */
@@ -101,15 +103,6 @@ export const WRITE_OPERATIONS = [
   "set_gradient",
   "set_effects",
   "set_reactions",
-  // Diagrams: the server lays them out, the plugin only draws.
-  "create_userflow",
-  "create_activity",
-  "create_erd",
-  "create_sequence",
-  "create_state",
-  "create_sitemap",
-  // Re-route a drawn diagram's arrows from where its boxes are now.
-  "reflow_diagram",
   // Components and instances.
   "find_or_create_component",
   "componentize",
@@ -130,12 +123,12 @@ export const WRITE_OPERATIONS = [
   "apply_design_system",
   // Clones a screen to other viewports, audits each, removes the clones.
   "responsive_audit",
-  // Static diagram kinds drawn from server-side layout (use case, journey, persona).
-  "create_board",
-  // FigJam-native diagram: shapes-with-text + connectors in a section.
-  "create_figjam_diagram",
   // Figma Slides: append a slide to the grid.
   "create_slide",
+  // Pin a frame/page to one mode of a variable collection.
+  "set_variable_mode",
+  // Dev Mode annotations (spec / QA notes) on a layer.
+  "set_annotations",
 ] as const;
 
 export type ReadOperation = (typeof READ_OPERATIONS)[number];
@@ -409,6 +402,8 @@ export const OP_TIMEOUTS: Partial<Record<Operation, number>> = {
   get_design_system_kit: 60_000,
   generate_design_md: 60_000,
   design_fingerprint: 30_000,
+  // Walks every page (loadAllPagesAsync) like the delete gates do.
+  find_usages: 60_000,
   // batch: 30s per chunk — progress messages reset the timer.
   batch: 30_000,
   // Whole-document usage scan before the replace-gate.
@@ -431,8 +426,6 @@ export const OP_TIMEOUTS: Partial<Record<Operation, number>> = {
   responsive_audit: 120_000,
   export_component_map: 60_000,
   check_component_map: 60_000,
-  create_board: 60_000,
-  create_figjam_diagram: 60_000,
 };
 
 /** Batch requests are split into chunks of this size and streamed. */

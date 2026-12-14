@@ -152,4 +152,18 @@ describe("whole-list readers use one fetch", () => {
     expect(JSON.stringify(out.tokens)).toContain("{color.base}");
     expect(api.getVariableByIdAsync).not.toHaveBeenCalled();
   });
+  it("get_variables shows scopes and codeSyntax only when they differ from Figma's defaults", async () => {
+    const c = collection("Design Tokens");
+    const plain = variable("color/plain", c);
+    plain.scopes = ["ALL_SCOPES"];
+    plain.codeSyntax = {};
+    const prim = variable("blue/500", c);
+    prim.scopes = [];
+    prim.codeSyntax = { WEB: "var(--blue-500)" };
+    const vars = (await getVariables()) as any;
+    const [a, b] = vars.collections[0].variables;
+    expect(a).not.toHaveProperty("scopes");
+    expect(a).not.toHaveProperty("codeSyntax");
+    expect(b).toMatchObject({ scopes: [], codeSyntax: { WEB: "var(--blue-500)" } });
+  });
 });

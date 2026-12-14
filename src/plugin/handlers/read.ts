@@ -1,4 +1,5 @@
 /// <reference types="@figma/plugin-typings" />
+import { matchFontFamilies } from "../font-query.js";
 import { HandlerContext, requireNode, findNode } from "../context.js";
 import {
   serializeNode,
@@ -450,7 +451,15 @@ export async function getVariables(): Promise<unknown> {
         const raw = v.valuesByMode[m.modeId];
         values[m.name] = formatVarValue(raw, v.resolvedType);
       }
-      variables.push({ id: v.id, name: v.name, type: v.resolvedType, values });
+      // Only what differs from Figma's defaults: scopes other than
+      // ["ALL_SCOPES"], and any code syntax — what Dev Mode prints.
+      const scopes = v.scopes ?? [];
+      const code = v.codeSyntax ?? {};
+      variables.push({
+        id: v.id, name: v.name, type: v.resolvedType, values,
+        ...(scopes.length === 1 && scopes[0] === "ALL_SCOPES" ? {} : { scopes: [...scopes] }),
+        ...(Object.keys(code).length > 0 ? { codeSyntax: { ...code } } : {}),
+      });
     }
     out.push({ id: c.id, name: c.name, modes, variables });
   }
@@ -474,10 +483,12 @@ export async function getComponents(ctx: HandlerContext): Promise<unknown> {
 }
 
 export async function getFonts(ctx: HandlerContext): Promise<unknown> {
-  const requested: string[] = Array.isArray(ctx.params.families)
-    ? ctx.params.families
-    : [];
+  const fam = ctx.params.families ?? ctx.params.family;
+  const requested: string[] = Array.isArray(fam) ? fam : typeof fam === "string" ? [fam] : [];
   const all = await availableFonts();
+  if (requested.length === 0 && typeof ctx.params.query === "string" && ctx.params.query.trim()) {
+    return matchFontFamilies(all, ctx.params.query.trim());
+  }
   const byFamily = new Map<string, Set<string>>();
   for (const f of all) {
     const set = byFamily.get(f.family.toLowerCase()) ?? new Set<string>();
@@ -485,9 +496,9 @@ export async function getFonts(ctx: HandlerContext): Promise<unknown> {
     byFamily.set(f.family.toLowerCase(), set);
   }
   if (requested.length === 0) {
-    // Return a de-duplicated family list only (token-frugal).
+    // Every family on the machine (~1,600 names): say how to ask for fewer.
     const families = [...new Set(all.map((f) => f.family))].sort();
-    return { families };
+    return { families, hint: 'Pass { query: "name" } to search, or { families: [...] } to check specific ones.' };
   }
   const availability = requested.map((fam) => {
     const styles = byFamily.get(fam.toLowerCase());

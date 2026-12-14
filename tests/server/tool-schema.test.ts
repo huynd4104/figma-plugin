@@ -19,50 +19,9 @@ const props = (name: string) => {
 };
 
 describe("the declared shape of each tool", () => {
-  it("figma_diagram is the one that can change a drawing", () => {
-    expect(props("figma_diagram")).toEqual([
-      "actors", "channel", "diagrams", "edges", "entities", "file", "fragments", "gap", "lanes", "links",
-      "mermaid", "messages", "nodes", "options", "page", "pages", "parentId", "participants", "patch", "persona",
-      "personas", "phases", "place", "relations", "source", "states", "subtitle", "system", "text", "title",
-      "transitions", "type", "update", "useCases", "x", "y",
-    ]);
-  });
 
-  it("draws all ten kinds, userflow included", () => {
-    const t = TOOLS.find((x) => x.name === "figma_diagram")!;
-    const type = (t.inputSchema as any).properties.type;
-    expect(type.enum).toEqual(["activity", "erd", "sequence", "sitemap", "state", "userflow", "usecase", "journey", "persona"]);
-    // figma_userflow was folded in: one tool description instead of two, and
-    // the second one was 4,314 bytes every session for a kind most sessions
-    // never draw.
-    expect(TOOLS.map((x) => x.name)).not.toContain("figma_userflow");
-  });
-
-  it("still DECLARES every per-kind array, so the array form stays callable", () => {
-    // The descriptions moved to figma_docs; the properties did not. Dropping
-    // them while `additionalProperties` stays false is what would make the
-    // array form silently unusable — the exact failure c586334 warned about.
-    const t = TOOLS.find((x) => x.name === "figma_diagram")!;
-    const schema = t.inputSchema as any;
-    expect(schema.additionalProperties).toBe(false);
-    for (const k of ["participants", "messages", "fragments", "entities", "relations",
-                     "states", "transitions", "lanes", "nodes", "edges", "pages"]) {
-      expect(schema.properties[k], k).toBeTruthy();
-    }
-  });
-
-  it("declares every option the handler reads", () => {
-    // `options` is a strict object, so an option the handler honours but the
-    // schema omits is rejected before it ever reaches the handler — and the
-    // unit tests, which call the handler directly, never notice. That is how
-    // `crossCheck` shipped undeclared, and how `update`/`patch` landed on the
-    // wrong tool.
-    const t = TOOLS.find((x) => x.name === "figma_diagram")!;
-    const opts = Object.keys((t.inputSchema as any).properties.options.properties).sort();
-    expect(opts).toEqual([
-      "checkFirst", "colorByTarget", "crossCheck", "dryRun", "font", "layout",
-      "linkScreens", "liveRoute", "maxDepth", "policies", "rankdir", "verify",
-    ]);
+  it("ships exactly five tools — figma_diagram was removed", () => {
+    expect(TOOLS.map((t) => t.name).sort()).toEqual(["figma_docs", "figma_read", "figma_rules", "figma_status", "figma_write"]);
   });
 
   it("marks exactly the read-only tools readOnlyHint, so clients can auto-approve them", () => {
@@ -88,12 +47,10 @@ describe("the declared shape of each tool", () => {
 describe("what the tool list costs to load", () => {
   it("stays within the budget the token diet set", () => {
     const bytes = JSON.stringify(TOOLS).length;
-    // Six tools and nine diagram kinds. Raised from 18,600 to 20,600 when
-    // usecase / journey / persona landed: their per-kind arrays must be
-    // declared (additionalProperties is false), ~1.4KB together. 18,425B after
-    // file/page routing: agents were stuck asking the user to click Connect
-    // whenever two Figma windows were open. Raise this deliberately, with the
-    // reason in the commit message — never to make a red test green.
-    expect(bytes).toBeLessThan(20_600);
+    // Five tools. Was 20,600 with figma_diagram (13.6 KB of it on its own,
+    // paid by every session that never drew a diagram); 6,226 B once it was
+    // removed. Raise this deliberately, with the reason in the commit message —
+    // never to make a red test green.
+    expect(bytes).toBeLessThan(6_600);
   });
 });

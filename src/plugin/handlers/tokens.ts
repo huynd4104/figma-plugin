@@ -1,5 +1,5 @@
 /// <reference types="@figma/plugin-typings" />
-import { HandlerContext, requireNode } from "../context.js";
+import { HandlerContext, requireNode, findNode } from "../context.js";
 import { hexToRgba, rgbaToHex } from "../color-util.js";
 import { err } from "../errors.js";
 import { ErrorCode } from "../../shared/protocol.js";
@@ -15,6 +15,7 @@ import {
   TokenScalar,
   TokenType,
 } from "../../shared/token-format.js";
+import { normalizeScopes, resolveCodeSyntax, VarType } from "../../shared/variable-meta.js";
 
 const COLLECTION_NAME = "Design Tokens";
 
@@ -78,6 +79,8 @@ interface TokensInput {
   colors?: Record<string, string | { light?: string; dark?: string; [mode: string]: string | undefined }>;
   numbers?: Record<string, number>;
   strings?: Record<string, string>;
+  scopes?: { colors?: unknown; numbers?: unknown; strings?: unknown };
+  codeSyntax?: unknown;
 }
 
 /**
@@ -92,6 +95,23 @@ export async function setupTokens(ctx: HandlerContext): Promise<unknown> {
   const colors = input.colors ?? {};
   const numbers = input.numbers ?? {};
   const strings = input.strings ?? {};
+  // Optional metadata for every token of a group: scopes per type
+  // ({ colors: ["ALL_FILLS"], numbers: [] }) and one codeSyntax template
+  // ({ WEB: "var(--{kebab})" }). Checked for every token before any write.
+  const scopesByGroup = (input.scopes ?? {}) as { colors?: unknown; numbers?: unknown; strings?: unknown };
+  const metaFor = (group: "colors" | "numbers" | "strings", type: VariableResolvedDataType, name: string) =>
+    prepareVariableMeta({ scopes: scopesByGroup[group], codeSyntax: input.codeSyntax }, type, name);
+  const metas = new Map<string, (v: Variable) => string[]>();
+  for (const [group, type, entries] of [
+    ["colors", "COLOR", colors],
+    ["numbers", "FLOAT", numbers],
+    ["strings", "STRING", strings],
+  ] as const) {
+    for (const name of Object.keys(entries)) {
+      const m = metaFor(group, type, name);
+      if (m) metas.set(`${type}:${name}`, m);
+    }
+  }
 
   // Determine the full set of modes referenced by any per-mode color value.
   const modeNames = collectModes(colors);
@@ -108,6 +128,7 @@ export async function setupTokens(ctx: HandlerContext): Promise<unknown> {
   // COLOR variables.
   for (const [name, value] of Object.entries(colors)) {
     const variable = upsertVar(existing, collection, name, "COLOR", created, updated);
+    metas.get(`COLOR:${name}`)?.(variable);
     const perMode = normalizeColorValue(value, modeNames);
     for (const mode of collection.modes) {
       const hex = perMode[mode.name] ?? perMode.__default__;
@@ -120,12 +141,14 @@ export async function setupTokens(ctx: HandlerContext): Promise<unknown> {
   // FLOAT variables (same value for all modes).
   for (const [name, value] of Object.entries(numbers)) {
     const variable = upsertVar(existing, collection, name, "FLOAT", created, updated);
+    metas.get(`FLOAT:${name}`)?.(variable);
     for (const modeId of modeIds) variable.setValueForMode(modeId, value);
   }
 
   // STRING variables (same value for all modes).
   for (const [name, value] of Object.entries(strings)) {
     const variable = upsertVar(existing, collection, name, "STRING", created, updated);
+    metas.get(`STRING:${name}`)?.(variable);
     for (const modeId of modeIds) variable.setValueForMode(modeId, value);
   }
 
@@ -422,7 +445,7 @@ async function resolveCollectionParam(
 }
 
 /** Variable by id ("VariableID:…" or raw id) or by name across collections. */
-async function resolveVariableRef(ref: unknown): Promise<Variable | null> {
+export async function resolveVariableRef(ref: unknown): Promise<Variable | null> {
   const s = String(ref ?? "").trim();
   if (!s) return null;
   try {
@@ -432,6 +455,40 @@ async function resolveVariableRef(ref: unknown): Promise<Variable | null> {
     // not an id — fall through to name lookup
   }
   return findVariableByName(s);
+}
+
+/**
+ * Check `scopes` / `codeSyntax` BEFORE anything is written (a bad scope must
+ * not leave a half-made variable behind) and return what applies them.
+ * `name` fills the codeSyntax placeholders ({kebab} etc).
+ */
+function prepareVariableMeta(
+  p: { scopes?: unknown; codeSyntax?: unknown },
+  type: VariableResolvedDataType,
+  name: string,
+): ((v: Variable) => string[]) | null {
+  const steps: Array<(v: Variable) => string> = [];
+  if (p.scopes !== undefined) {
+    const r = normalizeScopes(type as VarType, p.scopes);
+    if (!r.ok) throw err(ErrorCode.INVALID_PARAMS, `${name}: ${r.message}`, r.hint);
+    steps.push((v) => {
+      v.scopes = r.value as VariableScope[];
+      return "scopes";
+    });
+  }
+  if (p.codeSyntax !== undefined) {
+    const r = resolveCodeSyntax(p.codeSyntax, name);
+    if (!r.ok) throw err(ErrorCode.INVALID_PARAMS, `${name}: ${r.message}`, r.hint);
+    steps.push((v) => {
+      for (const { platform, value } of r.value) {
+        if (value === null) {
+          if (v.codeSyntax?.[platform] !== undefined) v.removeVariableCodeSyntax(platform);
+        } else v.setVariableCodeSyntax(platform, value);
+      }
+      return "codeSyntax";
+    });
+  }
+  return steps.length > 0 ? (v) => steps.map((f) => f(v)) : null;
 }
 
 /**
@@ -486,6 +543,7 @@ export async function createVariable(ctx: HandlerContext): Promise<unknown> {
       ? p.type
       : inferVarType(sample as VarPrimitive);
 
+  const applyMeta = prepareVariableMeta(p, type, name);
   const collection = await resolveCollectionParam(p);
   const existing = await existingVarsByName(collection);
   if (existing.has(name)) {
@@ -497,9 +555,24 @@ export async function createVariable(ctx: HandlerContext): Promise<unknown> {
   }
   const variable = figma.variables.createVariable(name, collection, type);
   invalidateVariables();
-  if (typeof p.description === "string") variable.description = p.description;
-  const modes = writeVariableValues(variable, collection, p, type);
-  return { id: variable.id, name, type, collection: collection.name, modes };
+  let modes: string[];
+  try {
+    if (typeof p.description === "string") variable.description = p.description;
+    modes = writeVariableValues(variable, collection, p, type);
+    applyMeta?.(variable);
+  } catch (e) {
+    // A refused mode (plan limit) or value used to leave a half-made variable
+    // behind — present, without the values/scopes asked for, and blocking a
+    // retry with "already exists". All or nothing.
+    variable.remove();
+    invalidateVariables();
+    throw e;
+  }
+  return {
+    id: variable.id, name, type, collection: collection.name, modes,
+    ...(p.scopes !== undefined ? { scopes: [...variable.scopes] } : {}),
+    ...(p.codeSyntax !== undefined ? { codeSyntax: { ...variable.codeSyntax } } : {}),
+  };
 }
 
 export async function updateVariable(ctx: HandlerContext): Promise<unknown> {
@@ -518,6 +591,7 @@ export async function updateVariable(ctx: HandlerContext): Promise<unknown> {
   if (!collection) {
     throw err(ErrorCode.INTERNAL, "Variable's collection not found.");
   }
+  const applyMeta = prepareVariableMeta(p, variable.resolvedType, variable.name);
   const changed: string[] = [];
   if (typeof p.description === "string") {
     variable.description = p.description;
@@ -529,10 +603,11 @@ export async function updateVariable(ctx: HandlerContext): Promise<unknown> {
   }
   const modes = writeVariableValues(variable, collection, p, variable.resolvedType);
   if (modes.length > 0) changed.push(`values(${modes.join(", ")})`);
+  if (applyMeta) changed.push(...applyMeta(variable));
   if (changed.length === 0) {
     throw err(
       ErrorCode.INVALID_PARAMS,
-      "update_variable requires value, valuesByMode, description or hiddenFromPublishing.",
+      "update_variable requires value, valuesByMode, description, hiddenFromPublishing, scopes or codeSyntax.",
     );
   }
   return { id: variable.id, name: variable.name, changed };
@@ -564,7 +639,7 @@ interface VariableUsage {
 }
 
 /** Walk the whole document for bindings to `varId` (fields + paints). */
-async function scanVariableUsages(
+export async function scanVariableUsages(
   varId: string,
   ctx: HandlerContext,
 ): Promise<VariableUsage[]> {
@@ -934,4 +1009,53 @@ export async function importTokens(ctx: HandlerContext): Promise<unknown> {
     aliased,
     total: totalTokens,
   };
+}
+
+// ---- set_variable_mode ----
+
+/**
+ * Pin a frame (or a whole page) to one mode of a collection — show a screen
+ * in dark mode without touching the variables. `mode: null` clears the pin,
+ * so the node inherits again.
+ *
+ * Figma's call takes the collection OBJECT: the (collectionId, modeId) form is
+ * deprecated and throws under documentAccess:"dynamic-page", which is this
+ * plugin's manifest. Collection and mode resolve by name or id.
+ */
+export async function setVariableMode(ctx: HandlerContext): Promise<unknown> {
+  const p = ctx.params;
+  const node = await findNode(p.nodeId ?? p.id);
+  if (!node || node.type === "DOCUMENT" || !("setExplicitVariableModeForCollection" in node)) {
+    throw err(
+      ErrorCode.NODE_NOT_FOUND,
+      `No frame or page "${String(p.nodeId ?? p.id ?? "")}" that can take a variable mode.`,
+      "Pass the id of a FRAME, SECTION, COMPONENT, INSTANCE or PAGE.",
+    );
+  }
+  const target = node as BaseNode & ExplicitVariableModesMixin;
+  const wanted = String(p.collection ?? "").trim();
+  const all = await figma.variables.getLocalVariableCollectionsAsync();
+  const collection = all.find((c) => c.id === wanted) ?? all.find((c) => c.name.toLowerCase() === wanted.toLowerCase());
+  if (!collection) {
+    throw err(
+      ErrorCode.NODE_NOT_FOUND,
+      `No local variable collection "${wanted}".`,
+      `Collections in this file: ${all.map((c) => c.name).join(", ") || "(none)"}.`,
+    );
+  }
+  if (p.mode === null) {
+    target.clearExplicitVariableModeForCollection(collection);
+    return { nodeId: target.id, collection: collection.name, mode: null, cleared: true };
+  }
+  const m = String(p.mode ?? "").trim();
+  const mode = collection.modes.find((x) => x.modeId === m) ?? collection.modes.find((x) => x.name.toLowerCase() === m.toLowerCase());
+  if (!mode) {
+    throw err(
+      ErrorCode.INVALID_PARAMS,
+      `Collection "${collection.name}" has no mode "${m}".`,
+      `Its modes: ${collection.modes.map((x) => x.name).join(", ")}. Pass mode: null to clear the pin.`,
+    );
+  }
+  target.setExplicitVariableModeForCollection(collection, mode.modeId);
+  return { nodeId: target.id, collection: collection.name, mode: mode.name, modeId: mode.modeId };
 }

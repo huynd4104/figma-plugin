@@ -444,6 +444,10 @@ function addDesignFields(base: SerializedNode, node: BaseNode): void {
   const bound = plainBoundVariables((node as { boundVariables?: unknown }).boundVariables);
   if (bound && Object.keys(bound).length > 0) base.boundVariables = bound;
 
+  // A frame/page pinned to a mode (set_variable_mode): collection id → mode id.
+  const modes = (node as { explicitVariableModes?: Record<string, string> }).explicitVariableModes;
+  if (modes && typeof modes === "object" && Object.keys(modes).length > 0) base.explicitVariableModes = { ...modes };
+
   if ("fills" in node) {
     const fills = compactPaints((node as GeometryMixin).fills);
     if (!Array.isArray(fills) || fills.length > 0) base.fills = fills;

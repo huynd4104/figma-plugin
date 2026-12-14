@@ -144,7 +144,16 @@ separators; a near miss throws with the closest names — never a guess.
 - Variable CRUD: \`createVariable(name, {value|valuesByMode, type?, collection?,
   description?})\` (type inferred from the value; \`value\` writes ALL modes,
   \`valuesByMode: {light: "#fff", dark: "#111"}\` targets/creates modes),
-  \`updateVariable(nameOrId, {value|valuesByMode|description})\`,
+  \`updateVariable(nameOrId, {value|valuesByMode|description|scopes|codeSyntax})\`.
+  \`scopes\` (create/update/setupTokens) = where it shows in pickers, checked
+  per type; \`[]\` hides a primitive. \`codeSyntax: {WEB: "var(--{kebab})"}\`
+  fills {name}/{kebab}/{camel}/{snake} from the variable name; null removes.
+- \`setVariableMode(nodeId, collection, mode)\` pins a frame/page to a mode
+  (names or ids; mode null clears).
+- \`setAnnotations(nodeId, ["note" | {label|labelMarkdown, properties, category}],
+  {append?})\` — Dev Mode notes; \`figma_read get_annotations\` reads them.
+  \`figma_read find_usages {variable|style|component}\` = impact before a change.
+- Rename / delete:
   \`renameVariable(nameOrId, newName)\` (bindings follow the id — refs kept),
   \`deleteVariable(nameOrId, {replaceWith?, force?})\` — replace-gated: if the
   variable is still bound anywhere the delete fails and tells you the usage
@@ -189,27 +198,6 @@ separators; a near miss throws with the closest names — never a guess.
 - Figma links: figma_read accepts \`params.url\` (Copy link to selection) instead of
   nodeId. Open file → plugin; not open + FIGMA_TOKEN → REST, compacted to the same
   shape. Never ask the user to paste a token into the chat.
-
-## Userflow
-- \`userflow(spec)\` — draw a userflow: screen boxes, decision diamonds,
-  labelled arrows, dashed return paths in side gutters. The GRAPH is your own
-  analysis of the spec (\`nodes\`/\`edges\`, or a \`mermaid\` source); layout,
-  routing and the graph proof-read are the tool's. Returns
-  \`{ frameId, nodes: {flowId: figmaNodeId}, warnings, stats }\`, where
-  \`warnings\` names the holes in the flow (a decision with one way out, a dead
-  end, an unreachable node, a screen with no screenId). Ask the user whether to
-  map the flow BEFORE drawing screens. Full reference:
-  figma_docs(section="userflow"). Also available as \`figma_diagram\` \`type:"userflow"\`
-  tool.
-- \`reflowDiagram({ frameId? })\` — put a drawn diagram's arrows back on its
-  boxes after somebody rearranged them (userflow or activity). While the plugin is open this happens
-  by itself on every drag (Figma Design has no connector node, so the plugin
-  re-routes the vectors); this op is the same pass on demand, for a flow moved
-  with the plugin closed. Omit \`frameId\` for every userflow on the page. It
-  re-routes the LINES only — the boxes stay where the user put them. An arrow
-  somebody moved BY HAND is left alone and reported as \`pinned\`;
-  \`{ force: true }\` re-routes those too. To steer a connection point without
-  giving up the following, pass \`fromAt\`/\`toAt\` (0..1) on the edge instead.
 
 ## Drawing primitives worth knowing
 - \`create({type:"VECTOR", points:[[x,y],...], closed?})\` — a polyline (or a
@@ -279,7 +267,9 @@ These change existing nodes rather than drawing new ones. See the
   \`refs\` dictionary naming every style and variable id used (with the
   variable's web code syntax when set). export_node SVG returns the markup.
 - \`getStyles()\`, \`getVariables()\`, \`getComponents({detail:"design"})\`,
-  \`getComponent(componentId)\`, \`getDesignSystemKit({depth?})\`, \`getFonts(families)\`.
+  \`getComponent(componentId)\`, \`getDesignSystemKit({depth?})\`,
+  \`getFonts(families | {query})\` (\`{query: "sf pro"}\` searches by name; no
+  argument lists all ~1,600 families).
 - \`generateDesignMd(...)\` → \`{ markdown, fingerprint, extraction }\`. The
   markdown is the machine-generated design-kit file (save it as \`design-kit.md\`
   in the codebase, NOT hand-edited); its top carries a \`<!-- dsfp:… -->\`
@@ -331,11 +321,7 @@ If it is not valid, ask the USER to paste a PAT into the plugin panel
   generate_design_md / screenshot with \`{ url }\` or \`{ fileKey, nodeId }\`;
   \`source: "rest"\` forces REST (last saved version) even when it is open.
 
-## FigJam, Slides, motion
-- In a FigJam window, figma_diagram draws userflow/activity/state/sitemap/
-  usecase as FigJam shapes + connectors and persona/journey as stickies, in a
-  section that stores the model (get_diagram_spec, update/patch work).
-  sequence/erd keep the Design drawing. The checker still runs first.
+## Slides, motion
 - Slides: figma_read get_slides; \`createSlide({ name?, row?, col?, fill? })\`,
   then \`create({ parentId: slideId, ... })\`.
 - Reads at detail full/design add \`motion\` on nodes with prototype

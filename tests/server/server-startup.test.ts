@@ -39,6 +39,20 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
+/**
+ * A port the OS just handed out. Fixed ports (46420, 46430) sat inside Linux's
+ * ephemeral range, where another test's listen(0) could take them first — CI
+ * failed on EADDRINUSE that way. The server falls back to the next ports if
+ * this one is taken again, and the tests read the port it actually bound.
+ */
+async function freePort(): Promise<number> {
+  const probe = netServer();
+  await new Promise<void>((r) => probe.listen(0, "127.0.0.1", () => r()));
+  const port = (probe.address() as { port: number }).port;
+  await new Promise<void>((r) => probe.close(() => r()));
+  return port;
+}
+
 async function connectClient(port: number): Promise<{ client: Client; handle: ServerHandle }> {
   process.env["FIGMA_MCP_PORT"] = String(port);
   const handle = await createServer();
@@ -55,10 +69,11 @@ describe("MCP server startup", () => {
     // A silent process on the start port makes the election take > 1.5s.
     const hole = netServer(() => {});
     holes.push(hole);
-    await new Promise<void>((r) => hole.listen(46420, "127.0.0.1", () => r()));
+    await new Promise<void>((r) => hole.listen(0, "127.0.0.1", () => r()));
+    const holePort = (hole.address() as { port: number }).port;
 
     const t0 = Date.now();
-    const { client, handle } = await connectClient(46420);
+    const { client, handle } = await connectClient(holePort);
     const tools = await client.listTools();
     expect(tools.tools.map((t) => t.name)).toContain("figma_status");
     expect(Date.now() - t0).toBeLessThan(1000);
@@ -72,11 +87,11 @@ describe("MCP server startup", () => {
 
 describe("a cancelled tool call", () => {
   it("drops its op from the window's queue", async () => {
-    const { client, handle } = await connectClient(46430);
+    const { client, handle } = await connectClient(await freePort());
     expect(await handle.ready).toBe("leader");
 
     const received: BridgeRequest[] = [];
-    const ws = new WebSocket("ws://127.0.0.1:46430/ws");
+    const ws = new WebSocket(`ws://127.0.0.1:${handle.coordinator.bridge!.port}/ws`);
     await new Promise<void>((resolve, reject) => {
       ws.once("open", () => resolve());
       ws.once("error", reject);

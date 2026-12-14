@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { layoutAudit, styleWarningsFor, textMightOverflow } from "../../../src/plugin/handlers/audit.js";
-import { liveIsPaused } from "../../../src/plugin/diagram-live.js";
 import { makeContext } from "../../../src/plugin/context.js";
 
 /**
@@ -26,7 +25,6 @@ function laidOutHeight(chars: string, fontSize: number, lineH: number, width: nu
 }
 
 let created: any[];
-let pausedDuringProbe: boolean[];
 
 function textNode(over: Record<string, unknown>): any {
   const t: any = {
@@ -105,10 +103,7 @@ function probeText(): any {
     }),
   };
   Object.defineProperty(p, "height", {
-    get: () => {
-      pausedDuringProbe.push(liveIsPaused());
-      return laidOutHeight(p.characters, p.fontSize, p.lineHeight.value, p.width);
-    },
+    get: () => laidOutHeight(p.characters, p.fontSize, p.lineHeight.value, p.width),
   });
   return p;
 }
@@ -116,7 +111,6 @@ function probeText(): any {
 let root: any;
 beforeEach(() => {
   created = [];
-  pausedDuringProbe = [];
   (globalThis as any).figma = {
     mixed: MIXED,
     loadFontAsync: vi.fn(async () => {}),
@@ -186,7 +180,7 @@ describe("measuring", () => {
     expect(created).toHaveLength(0);
   });
 
-  it("uses ONE probe for many tight texts, removes it, and holds the live router meanwhile", async () => {
+  it("uses ONE probe for many tight texts, and removes it", async () => {
     const texts = Array.from({ length: 12 }, (_, i) =>
       textNode({ id: `2:${i + 1}`, characters: i % 2 ? "x".repeat(80) : "Short" }),
     );
@@ -194,9 +188,6 @@ describe("measuring", () => {
     expect((globalThis as any).figma.createText).toHaveBeenCalledTimes(1);
     expect(texts.every((t) => t.clone.mock.calls.length === 0)).toBe(true);
     expect(created[0].remove).toHaveBeenCalledTimes(1);
-    expect(pausedDuringProbe.length).toBeGreaterThan(0);
-    expect(pausedDuringProbe.every(Boolean), "the probe existed while the live router could run").toBe(true);
-    expect(liveIsPaused()).toBe(false);
     expect(out.records.filter((r: any) => r.textTruncated).length).toBe(6);
   });
 

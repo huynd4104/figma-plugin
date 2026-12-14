@@ -155,7 +155,7 @@ function toKinds(value: unknown): StyleKind[] {
 }
 
 /** A local style by id or exact (case-insensitive) name. */
-async function resolveStyle(ref: unknown, type: unknown): Promise<BaseStyle> {
+export async function resolveStyle(ref: unknown, type: unknown): Promise<BaseStyle> {
   const query = typeof ref === "string" ? ref.trim() : "";
   const kinds = toKinds(type);
   const all = (await Promise.all(kinds.map(localStyles))).flat();

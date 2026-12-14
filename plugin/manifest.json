@@ -7,9 +7,12 @@
   "editorType": [
     "figma",
     "figjam",
-    "slides"
+    "slides",
+    "dev"
   ],
-  "capabilities": [],
+  "capabilities": [
+    "inspect"
+  ],
   "enableProposedApi": false,
   "documentAccess": "dynamic-page",
   "networkAccess": {

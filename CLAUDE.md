@@ -1,8 +1,8 @@
 # Figma Plugin MCP — working notes for agents
 
 A local MCP server (`src/server`, Node ≥ 18, TypeScript) plus a Figma plugin
-(`src/plugin` → `plugin/code.js`). Agents call six tools (`figma_status`,
-`figma_read`, `figma_write`, `figma_diagram`, `figma_rules`, `figma_docs`);
+(`src/plugin` → `plugin/code.js`). Agents call five tools (`figma_status`,
+`figma_read`, `figma_write`, `figma_rules`, `figma_docs`);
 the server validates every operation and forwards it over WebSocket to the
 plugin, which runs it with the Figma Plugin API. Design rationale:
 `ARCHITECTURE.md`. Full API: `docs/TOOLS.md`.
@@ -48,27 +48,13 @@ Keep pure logic (matching, layout, parsing) in figma-free modules
 (`src/plugin/*-util.ts`, `src/shared/**`) and test it directly; handler tests
 use small in-memory fakes of the Figma API (see `tests/plugin/handlers/`).
 
-## Adding a diagram kind
-
-Graph kinds (activity, sequence, state, erd, sitemap, userflow) have their own
-layout, router, plugin handler and live re-routing. Board kinds (usecase,
-journey, persona) are simpler: `src/shared/<kind>/index.ts` parses the compact
-`text`, checks the model and emits ready create() specs; `src/server/board.ts`
-runs them; one plugin op, `create_board`, draws them. A new board kind needs:
-the shared module, `BOARD_KINDS` + `buildBoard`, a marker in
-`src/plugin/diagram-mark.ts` (+ `MARKERS` in `handlers/board.ts`), the enum and
-arrays in the `figma_diagram` schema (`src/server/index.ts`), a
-`docs-content/<kind>.md.ts` with a `## Shape` section, a `### \`type: "<kind>"\``
-section in `docs/TOOLS.md`, a `.claude/skills/figma-<kind>/SKILL.md`, and the
-kind named in README / ARCHITECTURE (the docs tests count them in words).
-
 ## Guards that will fail your change
 
-- `tests/server/tool-schema.test.ts` pins every tool's property list and the
-  byte size of the tool list (paid in every session). Raise the budget only on
+- `tests/server/tool-schema.test.ts` pins the tool names, the read-only hints
+  and the byte size of the tool list (paid in every session). Raise the budget only on
   purpose, with the reason in the test comment and the commit message.
-- `tests/server/docs-claims.test.ts` / `skills-claims.test.ts` check that docs
-  and skills name only tools, ops, kinds and sections that exist.
+- `tests/server/docs-claims.test.ts` checks that the docs name only tools, ops
+  and `figma_docs` sections that exist.
 
 ## Running it against Figma
 

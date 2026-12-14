@@ -7,9 +7,7 @@ import {
   type RGB,
   type RGBA,
 } from "../color-util.js";
-import { isDiagramLayerName } from "../diagram-mark.js";
 import { loadNodeFonts } from "../fonts.js";
-import { pauseLive, resumeLive } from "../diagram-live.js";
 
 interface Rect {
   x: number;
@@ -120,11 +118,6 @@ export function styleWarningsFor(
 ): string[] {
   const out: string[] = [];
 
-  // A drawn diagram's own layers are notation, not design decisions: a table's
-  // rows are full-bleed on purpose, a start pill's radius is its meaning. The
-  // TEXT inside them is still checked — contrast has caught real bugs twice.
-  if (isDiagramLayerName(node.name)) return out;
-
   const container = node.type === "FRAME" || node.type === "COMPONENT";
   const surface = container && hasVisibleSurface(node);
 
@@ -148,7 +141,7 @@ export function styleWarningsFor(
   //    their containing rows. A 3px+ deviation is visually noticeable.
   //    Diagram layers are exempt: a start pill next to an action box differs on
   //    purpose, and that is notation, not a token that slipped.
-  if (surface && radius !== null && node.width >= 64 && node.height >= 24 && !isDiagramLayerName(node.name)) {
+  if (surface && radius !== null && node.width >= 64 && node.height >= 24) {
     // This node's size read once too — not once per sibling it is compared to.
     const self = { id: node.id, width: node.width, height: node.height };
     const peerRadii = siblingFacts(siblings)
@@ -550,7 +543,6 @@ export function zIndexWarningsFor(
 ): string[] {
   if (siblingCount <= 0) return [];
   if (!isOverlayLike(node)) return [];
-  if (isDiagramLayerName(node.name)) return [];
   if (index === siblingCount - 1) return [];
   return [
     `Overlay-like node is at z-index ${index}/${siblingCount - 1}; content above it will not be dimmed. Move to top.`,
@@ -604,11 +596,8 @@ export async function layoutAudit(ctx: HandlerContext): Promise<unknown> {
     });
   }
 
-  // Measuring text makes (and removes) a probe node. Hold the live diagram
-  // router while it exists: its CREATE and DELETE are this audit's, not a
-  // person's, and must not send it re-checking every diagram on the page.
+  // Measuring text makes (and removes) a probe node, disposed in `finally`.
   const probe = new TextProbe();
-  pauseLive();
   try {
     let processed = 0;
     while (stack.length > 0) {
@@ -667,18 +656,13 @@ export async function layoutAudit(ctx: HandlerContext): Promise<unknown> {
       };
       records.push(rec);
 
-      // Collect subtree-wide consistency signals. A drawn diagram is exempt: its
-      // radii ARE its notation — a 20px start pill, a 4px fork bar, an 11.5px
-      // label pill — so counting them as an unsystematic scale sends the agent
-      // off to "fix" the vocabulary of the drawing.
-      const generated = isDiagramLayerName(node.name);
-      if (!generated && node.type === "TEXT" && typeof node.fontSize === "number") {
+      // Collect subtree-wide consistency signals.
+      if (node.type === "TEXT" && typeof node.fontSize === "number") {
         fontSizes.push(node.fontSize);
       }
       const nr = numericCornerRadius(node);
-      if (!generated && nr !== null && nr > 0 && hasVisibleSurface(node)) cornerRadii.push(nr);
+      if (nr !== null && nr > 0 && hasVisibleSurface(node)) cornerRadii.push(nr);
       if (
-        !generated &&
         "layoutMode" in node &&
         (node as FrameNode).layoutMode !== "NONE" &&
         "children" in node &&
@@ -717,7 +701,6 @@ export async function layoutAudit(ctx: HandlerContext): Promise<unknown> {
     }
   } finally {
     probe.dispose();
-    resumeLive();
   }
 
   // Subtree-wide aesthetic signals (added to styleHints, never to issues).

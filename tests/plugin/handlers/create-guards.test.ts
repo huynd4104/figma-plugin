@@ -224,20 +224,6 @@ describe("warnIfWrapperFillMatchesParent", () => {
     expect(c.warnings.some((w) => /same fill/.test(w))).toBe(false);
   });
 
-  it("does NOT warn about a diagram's own notation label", async () => {
-    // A sequence diagram's `else` caption is a white pill sitting ON the
-    // dashed divider it interrupts: the matching fill IS the point of it, and
-    // an agent that "fixes" this by going transparent breaks the notation.
-    const parent = fakeFrame("14:1");
-    parent.fills = solid({ r: 1, g: 1, b: 1 });
-    page.children.push(parent);
-    (globalThis as any).figma.getNodeByIdAsync = vi.fn(async (id: string) =>
-      id === "14:1" ? parent : id === "0:1" ? page : null,
-    );
-    const c = ctx({ type: "FRAME", name: "frag-else-label frag0", parentId: "14:1", fill: "#ffffff" });
-    await create(c);
-    expect(c.warnings.some((w) => /same fill|slab/.test(w))).toBe(false);
-  });
 });
 
 describe("hex fill and stroke next to an empty fills (seen live on the style board)", () => {

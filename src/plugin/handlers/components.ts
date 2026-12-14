@@ -330,7 +330,7 @@ function propertyOwner(node: BaseNode, ctx: HandlerContext): AnyComponent {
   );
 }
 
-async function requireComponent(ref: unknown, ctx: HandlerContext): Promise<AnyComponent> {
+export async function requireComponent(ref: unknown, ctx: HandlerContext): Promise<AnyComponent> {
   return resolveComponentRef(ref, ctx);
 }
 

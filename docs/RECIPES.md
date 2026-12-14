@@ -3,8 +3,6 @@
 Practical, copy-pasteable patterns for `figma_write`. Each recipe assumes you're calling the MCP tool `figma_write({ code, sessionId })`; the `code` blocks below are the value of that `code` field.
 
 - [The two-file design-system workflow](#the-two-file-design-system-workflow) ← read this first
-- [Map the userflow before drawing the screens](#map-the-userflow-before-drawing-the-screens)
-- [Act on a diagram finding without re-authoring the diagram](#act-on-a-diagram-finding-without-re-authoring-the-diagram)
 - [Mobile screen frame with auto-layout](#mobile-screen-frame-with-auto-layout)
 - [Modal with overlay](#modal-with-overlay)
 - [Text that wraps](#text-that-wraps)
@@ -15,7 +13,7 @@ Practical, copy-pasteable patterns for `figma_write`. Each recipe assumes you're
 - [Icon search + insert](#icon-search--insert)
 - [Comments and versions (REST token)](#comments-and-versions-rest-token)
 - [Read a file that is not open](#read-a-file-that-is-not-open)
-- [Diagrams in FigJam, slides in Figma Slides](#diagrams-in-figjam-slides-in-figma-slides)
+- [Slides in Figma Slides](#slides-in-figma-slides)
 - [Code Connect files from the component map](#code-connect-files-from-the-component-map)
 - [Rebuild a running page in Figma](#rebuild-a-running-page-in-figma)
 
@@ -80,103 +78,6 @@ Recolouring an existing token does **not** change the hash; adding, removing or 
 The agent-facing version of this convention lives in `figma_docs({ section: "rules" })`.
 
 ---
-
-## Map the userflow before drawing the screens
-
-A flow agreed in one call is cheaper than eight artboards redrawn after the user
-says "you missed the expired-link case". Ask first — *"map the userflow first,
-then draw the UI?"* — then derive the graph yourself from the spec/PRD and let
-the tool draw and proof-read it.
-
-```js
-// 1. Check the shape of the graph before anything is drawn.
-const check = await figma.userflow({
-  title: "Checkout",
-  options: { dryRun: true },
-  nodes: [
-    { id: "cart", label: "Cart",         kind: "screen",   screenId: "2.1", slug: "cart" },
-    { id: "pay",  label: "Payment ok?",  kind: "decision" },
-    { id: "done", label: "Order placed", kind: "terminal" },
-    { id: "err",  label: "E-402 · declined", kind: "state", cls: "error" },
-  ],
-  edges: [
-    { from: "cart", to: "pay",  label: "Pay" },
-    { from: "pay",  to: "done", label: "yes" },
-    { from: "pay",  to: "err",  label: "no" },
-    { from: "err",  to: "cart", label: "Try another card", kind: "return" },
-  ],
-});
-// check.warnings names what is missing: a question with one answer, a branch
-// with no label, a dead end, a screen nothing leads to, a flow with no entry.
-
-// 2. Draw it, then the screens — artboards named after their screenId.
-const flow = await figma.userflow({ title: "Checkout", x: 80, y: 200, nodes, edges,
-  options: { linkScreens: true } });
-
-await figma.create({
-  type: "FRAME", name: "2.1 · cart",
-  x: 80, y: 200 + flow.stats.h + 120, width: 390, height: 844, fill: "#ffffff",
-});
-```
-
-`flow.nodes` maps each graph id to the Figma node drawn for it, so you can keep
-annotating individual boxes without hunting for them by name.
-
-Two habits make the flow stay true after the first pass:
-
-- **Name artboards after the screenId** (`"2.1 · cart"`), as a whole token —
-  `options.linkScreens` then wires ON_CLICK → NAVIGATE from each box to its
-  artboard, and reports (never guesses) the ids it could not find.
-- **Listen to the create warnings.** Drawing a page-level screen tells you
-  whether the page has no userflow at all, or has one that does not contain the
-  screen you just drew. Both are questions for the user, not decisions for you.
-
-Rearranging the drawn flow by hand is fine: while the plugin is open, dragging
-or resizing a box re-routes every arrow touching it, and deleting a box hides
-the arrows that pointed at it. After a rearrange with the plugin closed,
-`await figma.reflowDiagram()` puts the arrows back.
-
-Mermaid already written? Pass it as `mermaid` instead of `nodes`/`edges`. Labels
-in Japanese or Korean? Pass `options.font` — Inter has no glyphs for them and
-Figma renders the text blank. Full reference: `figma_docs(section="userflow")`
-and [`TOOLS.md`](./TOOLS.md#type-userflow--the-screens-a-user-moves-through).
-
-## Act on a diagram finding without re-authoring the diagram
-
-`figma_diagram` returns `warnings` about the **model** — that is the deliverable, not a nuisance. The naive fix is to re-send the whole spec with one string changed. Don't: the frame already stores the model it was drawn from, so a finding costs one op.
-
-```jsonc
-// 1. Draw. `warnings` comes back with the frame.
-{ "type": "state", "title": "Vòng đời vé", "text": "…",
-  "options": { "policies": { "hold-minutes": 10 } } }
-// → { frameId: "140:5914",
-//     warnings: ["state `held` has no way out — nothing can leave it"],
-//     consistency: [] }
-```
-
-```jsonc
-// 2. Read what is actually stored, so the patch selects something real.
-{ "op": "get_diagram_spec", "params": { "nodeId": "140:5914" } }
-```
-
-```jsonc
-// 3. Patch the model. No `type`, no `title`, none of the spec — the frame is the source.
-{ "update": "140:5914",
-  "patch": [
-    { "collection": "states", "add": { "id": "expired", "label": "Hết hạn", "kind": "final" } },
-    { "collection": "transitions",
-      "add": { "from": "held", "to": "expired", "event": "Timeout", "guard": "sau @hold-minutes phút" } }
-  ] }
-// → redrawn in place: same frameId, same position, `patched` lists both ops.
-```
-
-The frame keeps its id, so comments on it and prototype links into it survive — and the checker runs on the patched model exactly as it would on a fresh one, so a patch cannot smuggle a broken diagram past proof-reading.
-
-Three habits that follow from this:
-
-- **`@rule` instead of a number.** `"sau @hold-minutes phút"` above draws as `sau 10 phút`. Change the rule with `{ "set": { "options.policies.hold-minutes": 15 } }` and every label that references it moves; a label that holds no number cannot drift from one.
-- **`null` deletes.** `{ "collection": "states", "id": "expired", "set": { "kind": null } }` is how a state stops being `final` — JSON has no way to say `undefined`.
-- **Read the page before you draw.** `figma_read` op `get_page_model` with `{ "scope": "file" }` says what already exists across the whole file — worth exactly one call at the start of a session, and it is what makes `consistency` findings meaningful.
 
 ## Mobile screen frame with auto-layout
 
@@ -428,9 +329,7 @@ From `figma_read`: `{ op: "get_comments", params: { url } }`, `{ op: "get_versio
 
 Each call spends REST quota (small on Starter plans — a `RATE_LIMITED` error says when it resets). If the file can be opened, open it: the plugin path is faster, sees more, and costs nothing.
 
-## Diagrams in FigJam, slides in Figma Slides
-
-Run the plugin inside a FigJam board and call `figma_diagram` as usual — `userflow`, `activity`, `state`, `sitemap` and `usecase` come out as FigJam shapes and connectors, `persona` and `journey` as stickies, all in a section (`native: "figjam"` in the answer), still proof-read first. The section remembers its model: `figma_diagram { update: sectionId, patch: [...] }` redraws it in place. `sequence` and `erd` keep their Figma Design drawing.
+## Slides in Figma Slides
 
 ```js
 // In a Figma Slides deck:

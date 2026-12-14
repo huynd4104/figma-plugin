@@ -49,7 +49,6 @@ import {
 import type { Session } from "./session.js";
 import { validateOperation, isReadOp, isWriteOp } from "./validate.js";
 import { loadIconSvg, searchIcons as searchIconsSvc, type Fetcher, type IconLibrary } from "./icons.js";
-import { runUserflow } from "./userflow.js";
 import { translateProps, type ComponentMap, type Translated } from "../shared/component-map.js";
 import { fileNameKey, parseFigmaLink } from "../shared/figma-url.js";
 import { restHub } from "./rest-hub.js";
@@ -149,6 +148,10 @@ const METHOD_TO_OP: Record<string, AnyOperation> = {
   deleteVariable: "delete_variable",
   exportTokens: "export_tokens",
   importTokens: "import_tokens",
+  setVariableMode: "set_variable_mode",
+  getAnnotations: "get_annotations",
+  setAnnotations: "set_annotations",
+  findUsages: "find_usages",
   setText: "set_text",
   loadImage: "load_image",
   createPage: "create_page",
@@ -164,8 +167,6 @@ const METHOD_TO_OP: Record<string, AnyOperation> = {
   setGradient: "set_gradient",
   setEffects: "set_effects",
   setReactions: "set_reactions",
-  // Put a drawn diagram's arrows back on its boxes after they were moved.
-  reflowDiagram: "reflow_diagram",
   // Components and instances.
   findComponent: "find_component",
   findOrCreateComponent: "find_or_create_component",
@@ -579,7 +580,7 @@ async function executeWriteInner(
             hint: pendingAtDeadline.length
               ? `The budget ran out while waiting on ${[...new Set(pendingAtDeadline)].map((m) => `figma.${m}`).join(", ")} — Figma was slow, not your code.${
                   writing.length
-                    ? " An op already sent to Figma was NOT cancelled and may well have landed: do NOT simply retry — check with figma_read (get_page_model / get_design_context) first, then continue from what is there."
+                    ? " An op already sent to Figma was NOT cancelled and may well have landed: do NOT simply retry — check with figma_read (search_nodes / get_design_context) first, then continue from what is there."
                     : ""
                 } Split the work across calls; figma_status shows whether the window is throttled.`
               : "A synchronous loop after an await, or an awaited promise that never settles, can block the sandbox — bound every loop, or split the work across calls.",
@@ -1129,23 +1130,6 @@ function buildFigmaProxy(
   proxy["searchIcons"] = (query: string) => searchIconsSvc(query);
   proxy["loadIcon"] = async (name: string, opts?: Record<string, unknown>) =>
     call("load_icon", await resolveIconParams({ ...(isObj(opts) ? opts : {}), name }, deps));
-
-
-  // userflow: the graph is the AGENT's analysis of the spec (screens, happy
-  // path, error and edge cases). The layout runs server-side and the plugin
-  // only draws; graph findings come back as warnings so the next pass can fill
-  // the holes the arrows just made visible.
-  proxy["userflow"] = async (spec: unknown) => {
-    // `call` unwraps the bridge response, so plugin warnings land in the
-    // sandbox-wide sink rather than in the value returned here. Fold whatever
-    // this call added back into the result, so `figma.userflow(...)` and the
-    // figma_diagram tool report the same findings in the same place.
-    const before = warnings.length;
-    const res = await runUserflow(spec, call, warnings);
-    const merged = res.warnings.slice();
-    for (const w of warnings.slice(before)) if (!merged.includes(w)) merged.push(w);
-    return { ...res, warnings: merged };
-  };
 
 
   // loadImage: accept a URL (fetched server-side, like icons), a data: URI, or
@@ -1966,6 +1950,19 @@ function argsToParams(op: AnyOperation, args: unknown[]): Record<string, unknown
       return isObj(first)
         ? { ...(first as Record<string, unknown>), ...optsOf(second) }
         : { nodeId: first, ...optsOf(second) };
+    case "set_variable_mode":
+      // (nodeId, collection, mode) or ({nodeId, collection, mode}).
+      return isObj(first)
+        ? (first as Record<string, unknown>)
+        : { nodeId: first, collection: second, ...(args.length > 2 ? { mode: args[2] } : {}) };
+    case "set_annotations":
+      // (nodeId, annotations, opts?) or ({nodeId, annotations, append?}).
+      return isObj(first)
+        ? (first as Record<string, unknown>)
+        : { nodeId: first, annotations: second, ...optsOf(args[2]) };
+    case "get_annotations":
+      // (nodeId?) or ({nodeId?}).
+      return isObj(first) ? (first as Record<string, unknown>) : first == null ? {} : { nodeId: first };
     case "get_node":
       return { nodeId: first, ...(isObj(second) ? (second as object) : {}) };
     case "get_nodes":
@@ -2146,13 +2143,6 @@ function argsToParams(op: AnyOperation, args: unknown[]): Record<string, unknown
         : first == null
           ? optsOf(second)
           : { nodeId: first, ...optsOf(second) };
-    case "reflow_diagram":
-      // reflowDiagram({frameId?}) — tolerate a bare frame id.
-      return isObj(first)
-        ? (first as Record<string, unknown>)
-        : first == null
-          ? optsOf(second)
-          : { frameId: first, ...optsOf(second) };
     case "get_design_context":
       // getDesignContext({nodeId?, detail?, depth?}) — tolerate a bare nodeId.
       return isObj(first)

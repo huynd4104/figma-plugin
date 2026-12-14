@@ -1,10 +1,9 @@
 /// <reference types="@figma/plugin-typings" />
 /**
  * The one place that turns `[[x,y], ...]` in PARENT space into a VECTOR's
- * node-local path plus its x/y offset. `create` uses it to draw a polyline;
- * the userflow reflow uses it to MOVE one that is already on the canvas, and
- * both must agree on the conversion or a re-routed arrow would land somewhere
- * other than where the layout put it.
+ * node-local path plus its x/y offset. `create` uses it to draw a polyline
+ * and `modify` to move one already on the canvas; both must agree on the
+ * conversion or an edited line would land somewhere other than asked.
  */
 
 export type Point = [number, number];

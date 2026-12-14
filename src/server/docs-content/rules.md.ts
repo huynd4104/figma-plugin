@@ -13,16 +13,6 @@ on these instead of manual discipline.
   disabled); (3) auth or entry variations (social login, SSO, OTP / email
   verification, "remember me"); (4) platform & frame size (mobile 390×844 vs
   desktop) and light/dark; (5) which real data or copy to show vs placeholder.
-- **Offer the userflow first.** Before drawing screens, ask the user plainly:
-  *"map the userflow first, then draw the UI?"* \`figma_diagram\` type:"userflow" draws the
-  flow from the graph YOU derive from the spec — screens, happy path, error and
-  edge cases — and reports the holes in it (a question with one way out, a dead
-  end, a screen nobody can reach). Agreeing the flow costs one call; discovering
-  a missing branch after eight artboards costs all eight.
-- **If a flow already exists on the page**, adding screens means it is now out
-  of date. Ask whether to update it in the same pass. The plugin tells you which
-  case you are in: drawing a page-level screen returns a warning naming the
-  existing userflow, or saying there is none.
 - One round of questions now is far cheaper than redrawing every screen after
   the user says "you missed the verify-email and error states". If the user
   says "just draw something", proceed — but state the screens/states you are
