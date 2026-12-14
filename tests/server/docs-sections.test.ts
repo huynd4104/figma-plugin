@@ -64,6 +64,29 @@ describe('figma_docs level:"cheat"', () => {
     expect(cheat.length).toBeGreaterThan(1000);
   });
 
+  it("indexes api by signature instead of returning the whole section", () => {
+    // api has no `## Shape`, so level:"cheat" used to come back as the full
+    // ~28 KB — and api is what agents read before their first figma_write
+    // (43 such reads in the session logs, ~25 KB each).
+    const full = handleDocs("api");
+    const cheat = handleDocs("api", "cheat");
+    expect(cheat).not.toContain("No short form");
+    expect(cheat.length, "api cheat is not short").toBeLessThan(full.length * 0.45);
+    expect(cheat).toContain('figma_docs({ section: "api" })');
+    // Every call the full section names is still findable in the index — a
+    // method cut out of its bullet comes back under "also".
+    const calls = (md: string) =>
+      new Set([...md.matchAll(/`(?:figma\.)?([a-z][A-Za-z0-9]*)\(/g)].map((m) => m[1]));
+    const missing = [...calls(full)].filter((n) => !calls(cheat).has(n));
+    expect(missing).toEqual([]);
+    // Each entry keeps its signature, not just the name.
+    expect(cheat).toContain("`instantiate(component, {variant?, properties?, overrides?, parentId?,");
+    // Headings survive, so the index reads in the same order as the section.
+    for (const h of ["## Creation & mutation", "## Components", "## Tokens & variables", "## Errors"]) {
+      expect(cheat).toContain(h);
+    }
+  });
+
   it("defaults to the full section", () => {
     expect(handleDocs("erd")).toBe(handleDocs("erd", "full"));
   });

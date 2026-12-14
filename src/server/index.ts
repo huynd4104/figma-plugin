@@ -287,7 +287,7 @@ export const TOOLS: Tool[] = [
         level: {
           type: "string",
           enum: ["full", "cheat"],
-          description: "\"cheat\" returns just the call shape and the field tables — a fraction of the tokens, enough to write the call. \"full\" (default) adds the findings this kind reports, the notation traps and the layout notes: read it when a warning needs explaining, or the first time you draw this kind.",
+          description: "\"cheat\" returns just the call shape and the field tables (api: one signature per call) — a fraction of the tokens, enough to write the call. \"full\" (default) adds the findings this kind reports, the notation traps and the layout notes: read it when a warning needs explaining, or the first time you draw this kind.",
         },
       },
       required: ["section"],

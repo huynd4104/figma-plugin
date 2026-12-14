@@ -1117,7 +1117,7 @@ If a read fails, its section prints `_Could not load: <message> (<hint>)_` rathe
 ```
 
 
-`level` picks how much comes back: `"cheat"` is just the call shape and the field tables — a fraction of the tokens, and enough to write the call; `"full"` (the default) adds the findings that kind reports, the notation traps and the layout notes. Read `cheat` to write a diagram call, `full` the first time you draw that kind or when a warning needs explaining.
+`level` picks how much comes back: `"cheat"` is just the call shape and the field tables — a fraction of the tokens, and enough to write the call; `"full"` (the default) adds the findings that kind reports, the notation traps and the layout notes. Read `cheat` to write a diagram call, `full` the first time you draw that kind or when a warning needs explaining. For `api`, which has no call shape, `cheat` is a signature index: every heading and one line per call (≈ 10 KB instead of ≈ 28 KB); calls named mid-bullet are listed under "also". Prose sections (`rules`, `style`, …) have no short form and come back whole.
 
 Read **`style`** when you are drawing a screen and the file has *no* `design.md` and *no* existing design system to reuse: it is a brand-neutral default type scale, 4px spacing grid, tinted palette and layered-elevation ramp, plus the anti-lifeless rules (hierarchy via size+weight+color, in-group spacing tighter than between-group, no pure `#000`/`#FFF`, line-height that shrinks as size grows). Falling back to it beats inventing values ad hoc; change one `color/primary` and the rest still holds together. Each section is a concise markdown page written to teach the calling agent the safe-default semantics — the same "error messages teach the AI" philosophy applied to documentation.
 
