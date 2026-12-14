@@ -16,7 +16,9 @@
 //     keep clear of the canvas.
 // v10: set_variable_mode, get_annotations / set_annotations, find_usages;
 //      Dev Mode windows are read-only.
-export const PROTOCOL_VERSION = 10;
+// v11: the diagram ops are gone (create_userflow … create_sitemap, reflow_diagram,
+//      create_board, create_figjam_diagram, get_diagram_spec, get_page_model).
+export const PROTOCOL_VERSION = 11;
 
 /** Default bridge port; server falls back to +1..+9 when busy. */
 export const DEFAULT_PORT = 38470;
@@ -48,12 +50,6 @@ export const READ_OPERATIONS = [
   "layout_audit",
   // Selection-first editing: deep read of the current selection in one call.
   "read_selection",
-  // The MODEL a drawn diagram was made from, read back off its frame — so a
-  // finding can be fixed with a patch instead of re-sending the whole spec.
-  "get_diagram_spec",
-  // Every model the page holds, so the tools can ask whether the diagrams on
-  // it agree with each other — a question no single-diagram checker can put.
-  "get_page_model",
   // Components: search by name, and what an instance changed.
   "find_component",
   "get_instance_overrides",
@@ -107,15 +103,6 @@ export const WRITE_OPERATIONS = [
   "set_gradient",
   "set_effects",
   "set_reactions",
-  // Diagrams: the server lays them out, the plugin only draws.
-  "create_userflow",
-  "create_activity",
-  "create_erd",
-  "create_sequence",
-  "create_state",
-  "create_sitemap",
-  // Re-route a drawn diagram's arrows from where its boxes are now.
-  "reflow_diagram",
   // Components and instances.
   "find_or_create_component",
   "componentize",
@@ -136,10 +123,6 @@ export const WRITE_OPERATIONS = [
   "apply_design_system",
   // Clones a screen to other viewports, audits each, removes the clones.
   "responsive_audit",
-  // Static diagram kinds drawn from server-side layout (use case, journey, persona).
-  "create_board",
-  // FigJam-native diagram: shapes-with-text + connectors in a section.
-  "create_figjam_diagram",
   // Figma Slides: append a slide to the grid.
   "create_slide",
   // Pin a frame/page to one mode of a variable collection.
@@ -443,8 +426,6 @@ export const OP_TIMEOUTS: Partial<Record<Operation, number>> = {
   responsive_audit: 120_000,
   export_component_map: 60_000,
   check_component_map: 60_000,
-  create_board: 60_000,
-  create_figjam_diagram: 60_000,
 };
 
 /** Batch requests are split into chunks of this size and streamed. */

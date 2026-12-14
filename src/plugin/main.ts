@@ -10,7 +10,6 @@ import {
 import { makeContext } from "./context.js";
 import { toBridgeError, err } from "./errors.js";
 import { HANDLERS, assertRegistryComplete, Handler } from "./handlers/registry.js";
-import { installDiagramLive } from "./diagram-live.js";
 import { readStoredToken, saveToken, clearToken } from "./rest-token-store.js";
 import { readStoredAiKeys, saveAiKey } from "./ai-key-store.js";
 import { makeUndoGrouper } from "./undo-steps.js";
@@ -548,9 +547,3 @@ figma.on("selectionchange", () => {
   if (inFlight > 0) return;
   post({ kind: "context", reason: "selection", hello: helloData() });
 });
-
-// A drawn diagram's arrows are plain vectors — Figma Design has no connector
-// node — so something has to move them when their boxes move. This listener is
-// that something, for as long as the plugin is open.
-// Live re-routing edits the document on every drag; Dev Mode is read-only.
-if (figma.editorType !== "dev") installDiagramLive();

@@ -6,7 +6,6 @@ import {
   pinnedHttpsFetch,
 } from "../../src/server/executor.js";
 import { assertHostResolvesPublic } from "../../src/server/security.js";
-import { handleDiagram, type ToolContext } from "../../src/server/tools.js";
 import type { Session } from "../../src/server/session.js";
 
 /**
@@ -120,117 +119,6 @@ describe("loadImage: the host is judged by what it resolves to, not how it is sp
   });
 });
 
-// ---- 2-4. figma_diagram: patches, policies, and the batch's frame ids ----
-
-const SEQ = {
-  title: "Pay",
-  participants: [
-    { id: "a", name: "App" },
-    { id: "b", name: "API" },
-  ],
-  messages: [
-    { id: "m1", from: "a", to: "b", label: "POST /pay" },
-    { id: "m2", from: "b", to: "a", label: "200 paid", kind: "return" as const },
-  ],
-};
-
-function recordingCtx(stored: unknown = { kind: "sequence", spec: SEQ }) {
-  const calls: Array<[string, any]> = [];
-  const ctx = {
-    runValidated: vi.fn(async (op: string, params: any) => {
-      calls.push([op, params]);
-      if (op === "get_diagram_spec") return stored;
-      if (op === "layout_audit") return { nodeCount: 3, summary: { issues: [], styleHints: [] } };
-      return { frameId: params.intoFrameId ?? "9:9", name: "F" };
-    }),
-  } as unknown as ToolContext;
-  return { ctx, calls };
-}
-
-const drawnOptions = (calls: Array<[string, any]>) =>
-  ((calls.find((c) => c[0] === "create_sequence" && !c[1].dryRun)![1].source as any).options ?? {}) as Record<
-    string,
-    unknown
-  >;
-
-describe("figma_diagram: a draw-only option set THROUGH a patch", () => {
-  it("steers this draw and is not stored", async () => {
-    const { ctx, calls } = recordingCtx();
-    await handleDiagram(ctx, undefined, {
-      update: "1:2",
-      patch: [{ set: { "options.verify": false, "options.crossCheck": false } }],
-    });
-    expect(calls.map((c) => c[0])).not.toContain("layout_audit");
-    const stored = drawnOptions(calls);
-    expect(stored.verify).toBeUndefined();
-    expect(stored.crossCheck).toBeUndefined();
-  });
-
-  it("does the same inside a batch entry", async () => {
-    const { ctx, calls } = recordingCtx();
-    await handleDiagram(ctx, undefined, {
-      diagrams: [{ update: "1:2", patch: [{ set: { "options.verify": false } }] }],
-    });
-    expect(calls.map((c) => c[0])).not.toContain("layout_audit");
-    expect(drawnOptions(calls).verify).toBeUndefined();
-  });
-});
-
-describe("figma_diagram: stored policies can be removed from beside a patch", () => {
-  const withRules = { kind: "sequence", spec: { ...SEQ, options: { policies: { "hold-minutes": 10, "retry-attempts": 3 } } } };
-  const patch = [{ collection: "messages", id: "m1", set: { label: "x" } }];
-
-  it("a rule set to null is removed and the rest are kept", async () => {
-    const { ctx, calls } = recordingCtx(withRules);
-    await handleDiagram(ctx, undefined, {
-      update: "1:2",
-      patch,
-      options: { policies: { "hold-minutes": null } },
-    });
-    expect(drawnOptions(calls).policies).toEqual({ "retry-attempts": 3 });
-  });
-
-  it("policies:null removes every stored rule, in a single call and in a batch", async () => {
-    const one = recordingCtx(withRules);
-    await handleDiagram(one.ctx, undefined, { update: "1:2", patch, options: { policies: null } });
-    expect(drawnOptions(one.calls).policies).toBeUndefined();
-
-    const batch = recordingCtx(withRules);
-    await handleDiagram(batch.ctx, undefined, { diagrams: [{ update: "1:2", patch }], options: { policies: null } });
-    expect(drawnOptions(batch.calls).policies).toBeUndefined();
-  });
-
-  it("policies:{} still changes nothing", async () => {
-    const { ctx, calls } = recordingCtx(withRules);
-    await handleDiagram(ctx, undefined, { update: "1:2", patch, options: { policies: {} } });
-    expect(drawnOptions(calls).policies).toEqual({ "hold-minutes": 10, "retry-attempts": 3 });
-  });
-});
-
-describe("figma_diagram batch: frame ids are compared trimmed", () => {
-  it("refuses \"1:2\" and \"1:2 \" as the same frame", async () => {
-    const { ctx, calls } = recordingCtx();
-    await expect(
-      handleDiagram(ctx, undefined, {
-        diagrams: [
-          { update: "1:2", patch: [{ collection: "messages", id: "m1", set: { label: "A" } }] },
-          { update: "1:2 ", patch: [{ collection: "messages", id: "m2", set: { label: "B" } }] },
-        ],
-      }),
-    ).rejects.toMatchObject({ code: "INVALID_PARAMS", message: expect.stringMatching(/both update frame "1:2"/) });
-    expect(calls).toHaveLength(0);
-  });
-
-  it("reads and draws into the trimmed id", async () => {
-    const { ctx, calls } = recordingCtx();
-    await handleDiagram(ctx, undefined, {
-      diagrams: [{ update: " 1:2 ", patch: [{ collection: "messages", id: "m1", set: { label: "A" } }] }],
-    });
-    expect(calls.find((c) => c[0] === "get_diagram_spec")![1].nodeId).toBe("1:2");
-    expect(calls.find((c) => c[0] === "create_sequence" && !c[1].dryRun)![1].intoFrameId).toBe("1:2");
-  });
-});
-
 // ---- 5. figma_write logs are bounded ----
 
 describe("figma_write: console output is capped", () => {
@@ -328,28 +216,5 @@ describe.skipIf(!tls)("pinnedHttpsFetch against a hostile host", () => {
     const abort = new AbortController();
     setTimeout(() => abort.abort(), 200);
     await expect(call(port, { signal: abort.signal })).rejects.toThrow(/cancelled/);
-  });
-});
-
-describe("policies null on a fresh draw", () => {
-  it("is accepted and means no rule, like beside a patch", async () => {
-    const drawn: any[] = [];
-    const ctx = {
-      runValidated: vi.fn(async (op: string, params: any) => {
-        if (op.startsWith("create_")) drawn.push(params);
-        return { frameId: "9:9" };
-      }),
-    } as unknown as ToolContext;
-    const spec = {
-      title: "Pay",
-      participants: [{ id: "a", name: "App" }, { id: "b", name: "API" }],
-      messages: [{ id: "m1", from: "a", to: "b", label: "POST" }],
-      options: { verify: false, policies: { "hold-minutes": null, retries: 3 } },
-    };
-    await handleDiagram(ctx, "sequence", spec as never);
-    expect(drawn).toHaveLength(1);
-    expect(drawn[0].source.options.policies).toEqual({ retries: 3 });
-    await handleDiagram(ctx, "sequence", { ...spec, options: { verify: false, policies: null } } as never);
-    expect(drawn[1].source.options?.policies).toBeUndefined();
   });
 });

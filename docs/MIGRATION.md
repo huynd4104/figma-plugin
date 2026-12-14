@@ -27,3 +27,7 @@ Figma Plugin MCP was designed from a failure analysis of `figma-ui-mcp` (and `fi
 | Multi-window IDEs | Second server instance could fight for the port or fail silently | Leader/follower election with authenticated `/rpc` forwarding — both windows work identically from the caller's side. |
 
 Nothing else needs to change — tool names, the `figma_write` execution model, and the general shape of `figma_read` operations are stable across the migration.
+
+## Upgrading from a build with diagrams
+
+`figma_diagram` was removed, together with `figma.userflow()` / `figma.reflowDiagram()`, the `get_diagram_spec` / `get_page_model` reads and the diagram skills in `.claude/skills/` — this build is for UI design only. Branch `archive/with-diagrams` keeps the last version that has them. Diagrams already drawn stay on the canvas as ordinary frames. `PROTOCOL_VERSION` is now 11, so rebuild, restart the MCP server and re-run the plugin; `figma_status` names the stale half until both are reloaded.

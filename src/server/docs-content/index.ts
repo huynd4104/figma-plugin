@@ -10,15 +10,6 @@ import { TOKENS } from "./tokens.md.js";
 import { ICONS } from "./icons.md.js";
 import { RECIPES } from "./recipes.md.js";
 import { STYLE } from "./style.md.js";
-import { USERFLOW } from "./userflow.md.js";
-import { ACTIVITY } from "./activity.md.js";
-import { ERD } from "./erd.md.js";
-import { SEQUENCE } from "./sequence.md.js";
-import { SITEMAP } from "./sitemap.md.js";
-import { STATE } from "./state.md.js";
-import { USECASE } from "./usecase.md.js";
-import { JOURNEY } from "./journey.md.js";
-import { PERSONA } from "./persona.md.js";
 
 export const DOC_SECTIONS = {
   rules: RULES,
@@ -28,15 +19,6 @@ export const DOC_SECTIONS = {
   icons: ICONS,
   recipes: RECIPES,
   style: STYLE,
-  userflow: USERFLOW,
-  activity: ACTIVITY,
-  erd: ERD,
-  sequence: SEQUENCE,
-  sitemap: SITEMAP,
-  state: STATE,
-  usecase: USECASE,
-  journey: JOURNEY,
-  persona: PERSONA,
 } as const;
 
 export type DocSection = keyof typeof DOC_SECTIONS;
@@ -62,44 +44,25 @@ function stripEditionMarkers(md: string): string {
 }
 
 /**
- * The call shape and nothing else: the `## Shape` block plus the field tables
- * under it, which is all an agent needs when it already knows what it is
- * drawing. Sliced out of the same markdown rather than written twice — a
- * second copy of the field list is a second copy to drift.
- *
- * A section with no `## Shape` heading (the prose ones: rules, style) has no
- * short form, so it comes back whole with a line saying so.
+ * The short form: a signature index for reference sections (api). A prose
+ * section (rules, style, …) has no short form, so it comes back whole with a
+ * line saying so.
  */
 function cheatSheet(section: string, full: string): string {
-  const start = full.indexOf("\n## Shape");
-  if (start < 0) {
-    const index = signatureIndex(section, full);
-    if (index) return index;
-    return `${full}\n\n> (No short form for "${section}" — this section is prose, not a call shape.)\n`;
-  }
-  const head = full.slice(0, full.indexOf("\n", 1) + 1);
-  const rest = full.slice(start + 1);
-  // Keep `## Shape` and the `### field` tables that follow it; stop at the
-  // next top-level heading, which is where the prose starts again.
-  const nextTop = rest.indexOf("\n## ", 1);
-  const body = nextTop < 0 ? rest : rest.slice(0, nextTop + 1);
-  return (
-    `${head}\n${body}\n` +
-    `> Short form (\`level:"cheat"\`). The findings this kind reports, the notation traps and ` +
-    `the layout notes are in the full section: figma_docs({ section: "${section}" }).\n`
-  );
+  const index = signatureIndex(section, full);
+  if (index) return index;
+  return `${full}\n\n> (No short form for "${section}" — this section is prose, not a call shape.)\n`;
 }
 
 /**
- * The short form of a REFERENCE section with no `## Shape` (api): every
+ * The short form of a REFERENCE section (api): every
  * heading, and each bullet cut to its call signature — the bullet's text up
  * to its first ` — ` / `. ` / `; ` outside code, capped at ~200 characters.
  * Prose between the bullets is dropped; the intro before the first heading is
  * kept. Sliced from the same markdown, so a new op shows up here the moment
  * it is documented.
  *
- * `level:"cheat"` on api used to return the whole 28 KB section (it has no
- * `## Shape`), and api is the section agents read before their first
+ * `level:"cheat"` on api used to return the whole 28 KB section, and api is the section agents read before their first
  * figma_write — 43 such reads cost ~25 KB each in the session logs.
  *
  * Returns null for prose sections (few bullets that open with code): those

@@ -1,11 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * Phase E of the round-trip diet, plugin side: a diagram is ~250 layers, and
- * every one of them used to be serialized back into a JSON payload that the
- * handler then threw away. In the Figma sandbox each property read crosses
- * into the editor, so that is the part a throttled background tab taxes — the
- * 30s timeout we hit was 252 awaited serializations, not the drawing.
+ * Phase E of the round-trip diet, plugin side: a subtree built with
+ * create({ children }) is not serialized layer by layer, and its parent is
+ * resolved once. In the Figma sandbox each property read crosses into the
+ * editor, so that is the part a throttled background tab taxes.
  */
 vi.mock("../../../src/plugin/serialize.js", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../../src/plugin/serialize.js")>();
@@ -13,10 +12,8 @@ vi.mock("../../../src/plugin/serialize.js", async (importOriginal) => {
 });
 
 const { serializeNode } = await import("../../../src/plugin/serialize.js");
-const { createActivity } = await import("../../../src/plugin/handlers/activity.js");
 const { createTree } = await import("../../../src/plugin/handlers/create.js");
 const { makeContext } = await import("../../../src/plugin/context.js");
-const { buildActivity } = await import("../../../src/shared/activity/index.js");
 
 let page: any;
 let seq = 0;
@@ -76,50 +73,6 @@ beforeEach(() => {
   };
 });
 
-const draw = () =>
-  buildActivity({
-    title: "Approval",
-    lanes: [
-      { id: "a", label: "Requester" },
-      { id: "b", label: "Manager" },
-    ],
-    nodes: [
-      { id: "s", label: "Need", kind: "start", lane: "a" },
-      { id: "draft", label: "Draft it", lane: "a" },
-      { id: "review", label: "Review it", lane: "b" },
-      { id: "done", label: "Done", kind: "end", lane: "b" },
-    ],
-    edges: [
-      { from: "s", to: "draft" },
-      { from: "draft", to: "review", label: "the draft" },
-      { from: "review", to: "done", label: "approved" },
-    ],
-  } as any).draw;
-
-describe("drawing a diagram", () => {
-  it("serializes nothing — not the layers, and not the frame either", async () => {
-    const res = (await createActivity(makeContext(draw() as any, () => {}))) as any;
-    const frame = page.children[0];
-
-    expect(frame.children.length).toBeGreaterThan(10);
-    // Zero. Every property `serializeNode` reads crosses into the editor, and
-    // the handler reads none of them: it collects the ids off `frame.children`
-    // afterwards. The frame used to cost one serialize plus a
-    // `getNodeByIdAsync` to fetch the node we had just created; `createTree`
-    // hands the live node straight back, so both are gone.
-    expect((serializeNode as any).mock.calls.length).toBe(0);
-    expect(res.frameId).toBe(frame.id);
-    // The ids still come back for every step and lane.
-    expect(Object.keys(res.nodes).sort()).toEqual(["done", "draft", "review", "s"]);
-    expect(Object.keys(res.lanes).sort()).toEqual(["a", "b"]);
-  });
-
-  it("loads the four faces once for the whole diagram", async () => {
-    await createActivity(makeContext(draw() as any, () => {}));
-    expect((figma.loadFontAsync as any).mock.calls.length).toBeLessThanOrEqual(4);
-  });
-});
-
 describe("createTree", () => {
   it("builds a nested subtree and hands back the live node, unserialized", async () => {
     const ctx = makeContext(
@@ -147,16 +100,6 @@ describe("createTree", () => {
 });
 
 describe("parent resolution", () => {
-  it("looks the parent up once for the whole diagram, not once per layer", async () => {
-    // `figma.getNodeByIdAsync` is a round trip INTO the editor. One per layer
-    // is ~250 of them per diagram, and a throttled background tab turns that
-    // into the 30s timeout we actually hit.
-    await createActivity(makeContext(draw() as any, () => {}));
-    const lookups = (figma.getNodeByIdAsync as any).mock.calls.length;
-    const layers = page.children[0].children.length;
-    expect(layers).toBeGreaterThan(10);
-    expect(lookups, `${lookups} lookups for ${layers} layers`).toBeLessThanOrEqual(2);
-  });
 
   it("uses the node it just made as the parent of its children", async () => {
     (figma.getNodeByIdAsync as any).mockClear();

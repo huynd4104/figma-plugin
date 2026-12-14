@@ -1,5 +1,5 @@
 import type { HandlerContext } from "./context.js";
-import { findFreeSpot, PLACE_GUTTER, type Rect } from "../shared/diagram/place.js";
+import { findFreeSpot, PLACE_GUTTER, type Rect } from "../shared/place.js";
 import { boxesOverlap } from "./layout-math.js";
 
 /**
@@ -10,7 +10,7 @@ import { boxesOverlap } from "./layout-math.js";
  * read past warnings, and the overlaps users actually found came from explicit
  * coordinates guessed without looking at the canvas — so the node is now MOVED:
  * keep its x, slide down until it is clear, say where it went. The same rule
- * diagrams already follow (see shared/diagram/place.ts), so every tool puts
+ * diagrams already follow (see shared/place.ts), so every tool puts
  * new work in the same predictable place.
  *
  * Detection is a real overlap, not a gutter: a screen drawn 40px beside the

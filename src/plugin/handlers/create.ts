@@ -36,9 +36,7 @@ import {
   usesTransparentContainerDefault,
 } from "../layout-math.js";
 import { isHexColor, isRgbObject } from "../color-util.js";
-import { flowCoversScreen, readFlowMarks } from "../flow-mark.js";
 import { setArrowPolyline, setPolyline, setStrokeGroup, toPoints } from "../vector-path.js";
-import { isDiagramFrameName, isDiagramLayerName } from "../diagram-mark.js";
 import { fitArtwork } from "../fit-artwork.js";
 import { keepClearOnCanvas } from "../keep-clear.js";
 
@@ -338,7 +336,6 @@ async function styleNewNode(
   if (typeof p.visible === "boolean") node.visible = p.visible;
 
   warnIfClipped(node, parent, ctx);
-  warnAboutUserflow(node, parent, ctx);
   warnIfLooksInvisible(node, p, parent, ctx);
   warnIfWrapperFillMatchesParent(node, parent, ctx);
 
@@ -380,7 +377,7 @@ async function createNode(
       return figma.createVector();
     case "POLYGON": {
       const poly = figma.createPolygon();
-      // pointCount 4 is the userflow diamond; 3 is the default triangle.
+      // pointCount 4 is a diamond; 3 is the default triangle.
       if (typeof p.pointCount === "number") poly.pointCount = Math.max(3, Math.round(p.pointCount));
       return poly;
     }
@@ -1123,39 +1120,6 @@ function warnIfLooksInvisible(
 }
 
 /**
- * A screen is about to be drawn. Two questions belong to the USER, not to us,
- * and both are cheap to ask now and expensive to answer later:
- *
- *  - no userflow on the page yet → should the flow be mapped FIRST? Screens
- *    drawn before anyone agreed on the flow are the ones that get redrawn.
- *  - a userflow exists but does not contain this screen → should it be
- *    updated in the same pass, so flow and design stop drifting apart?
- *
- * We only surface the question. The tool never draws or edits a flow on its
- * own initiative, and never blocks the screen being drawn now.
- */
-function warnAboutUserflow(node: SceneNode, parent: BaseNode, ctx: HandlerContext): void {
-  if (parent.type !== "PAGE") return;
-  if (node.type !== "FRAME" && node.type !== "COMPONENT") return;
-  if (!("width" in node) || node.width < 320 || node.height < 320) return;
-  // Our own diagram frames and their layers are not screens.
-  if (isDiagramLayerName(node.name) || isDiagramFrameName(node.name)) return;
-
-  const marks = readFlowMarks(parent as PageNode);
-  if (!marks.length) {
-    ctx.warn(
-      'No userflow on this page. ASK THE USER before drawing more screens: "map the userflow first, then draw the UI?" — figma_diagram type:"userflow" takes the screens/decisions/error cases from your own reading of the spec. Drawing screens first is how the flow ends up contradicting them.',
-    );
-    return;
-  }
-  if (flowCoversScreen(marks, node.name)) return;
-  const titles = marks.map((m) => `"${m.title}"`).join(", ");
-  ctx.warn(
-    `This page already has a userflow (${titles}) and the screen just drawn is not in it. ASK THE USER whether to add the new screen(s) to the flow in the same pass — figma_diagram with update: the flow's frameId plus a patch that adds the node and its edges, which redraws it in place and leaves nothing to delete.`,
-  );
-}
-
-/**
  * Warn when a node's solid fill exactly matches its container parent's solid
  * fill — a white-on-white (or bg-on-bg) wrapper that reads as a floating slab
  * instead of sitting on the surface. Structural wrappers should stay
@@ -1167,9 +1131,6 @@ function warnIfWrapperFillMatchesParent(
   ctx: HandlerContext,
 ): void {
   if (node.type !== "FRAME" && node.type !== "COMPONENT") return;
-  // A notation label knocks out the line it sits on: the matching fill IS the
-  // point of it, so the hint is a false positive on our own diagrams.
-  if (isDiagramLayerName(node.name)) return;
   // A stroked card on the same background is a deliberate, readable surface —
   // the "slab" problem is a fill with no edge, not an outlined one.
   if ("strokes" in node && (node as GeometryMixin).strokes.length > 0) return;

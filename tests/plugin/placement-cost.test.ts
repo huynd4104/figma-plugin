@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { insertInto } from "../../src/plugin/insert.js";
 import { keepClearOnCanvas, resetKeepClearGroups } from "../../src/plugin/keep-clear.js";
-import { readFlowMarks, FLOW_MARKER } from "../../src/plugin/flow-mark.js";
 import { makeContext } from "../../src/plugin/context.js";
 
 /**
@@ -133,36 +132,6 @@ describe("keepClearOnCanvas within one figma_write call", () => {
     page.appendChild(next);
     keepClearOnCanvas(next, { placeGroup: "w2" }, ctx());
     expect(next.y).toBe(0);
-  });
-});
-
-describe("readFlowMarks", () => {
-  it("asks the native search for marked frames instead of reading every layer", () => {
-    const flow: any = { id: "5:1", name: "Flow", type: "FRAME", getPluginData: (k: string) => (k === FLOW_MARKER ? JSON.stringify({ title: "Checkout", screens: { a: "1.1" } }) : "") };
-    const nested: any = { id: "5:2", name: "Inner", type: "FRAME", getPluginData: (k: string) => (k === FLOW_MARKER ? "{}" : "") };
-    const holder: any = { id: "5:3", type: "FRAME", children: [nested] };
-    nested.parent = holder;
-    const page: any = {
-      id: "0:1",
-      type: "PAGE",
-      get children(): any[] {
-        throw new Error("walked every layer");
-      },
-      findAllWithCriteria: vi.fn(() => [flow, nested]),
-    };
-    flow.parent = page;
-    holder.parent = page;
-    const marks = readFlowMarks(page);
-    expect(marks.map((m) => m.title)).toEqual(["Checkout"]);
-    expect(page.findAllWithCriteria).toHaveBeenCalledWith({ pluginData: { keys: [FLOW_MARKER, "figma-plugin.flowchart"] } });
-  });
-
-  it("still finds a flow inside a SECTION", () => {
-    const page: any = { id: "0:1", type: "PAGE" };
-    const section: any = { id: "6:1", type: "SECTION", parent: page };
-    const flow: any = { id: "5:1", name: "Flow", type: "FRAME", parent: section, getPluginData: (k: string) => (k === FLOW_MARKER ? "{}" : "") };
-    page.findAllWithCriteria = () => [flow];
-    expect(readFlowMarks(page).map((m) => m.frameId)).toEqual(["5:1"]);
   });
 });
 

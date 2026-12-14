@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "../../../src/plugin/handlers/create.js";
 import { makeContext } from "../../../src/plugin/context.js";
-import { FLOW_MARKER } from "../../../src/plugin/flow-mark.js";
 import { serializeNode } from "../../../src/plugin/serialize.js";
 
 /**
@@ -184,54 +183,6 @@ describe("POLYGON, strokes and rotation", () => {
     await create(ctx({ type: "LINE", width: 240 }));
     expect(made().width).toBe(240);
     expect(made().height).toBe(0);
-  });
-});
-
-describe("userflow awareness", () => {
-  const screen = { type: "FRAME", width: 390, height: 844, x: 0, y: 0, fill: "#ffffff" };
-
-  it("asks for the flow first when the page has none", async () => {
-    const c = ctx({ ...screen, name: "Home" });
-    await create(c);
-    expect(c.warnings.join(" ")).toContain("ASK THE USER");
-    // Name the tool that exists: the hint said `figma_userflow` for nine
-    // commits after that tool became figma_diagram type:"userflow".
-    expect(c.warnings.join(" ")).toContain('figma_diagram type:"userflow"');
-  });
-
-  it("asks to update the existing flow when the new screen is not in it", async () => {
-    const flow = frame("9:9");
-    flow.name = "Userflow · Checkout";
-    flow.getPluginData = vi.fn((key: string) =>
-      key === FLOW_MARKER ? JSON.stringify({ title: "Checkout", nodes: ["cart"], screens: { cart: "1.1" } }) : "",
-    );
-    page.children.push(flow);
-
-    const c = ctx({ ...screen, name: "2.7 · Order history" });
-    await create(c);
-    // And point at the in-place redraw, not at "call it again and delete the
-    // old frame" — `update` + `patch` keeps the frame's id.
-    expect(c.warnings.join(" ")).toContain("figma_diagram with update");
-    expect(c.warnings.join(" ")).toContain("patch");
-  });
-
-  it("stays quiet when the screen is already in the flow", async () => {
-    const flow = frame("9:9");
-    flow.name = "Userflow · Checkout";
-    flow.getPluginData = vi.fn((key: string) =>
-      key === FLOW_MARKER ? JSON.stringify({ title: "Checkout", nodes: ["cart"], screens: { cart: "1.1" } }) : "",
-    );
-    page.children.push(flow);
-
-    const c = ctx({ ...screen, name: "1.1 · Cart" });
-    await create(c);
-    expect(c.warnings.some((w) => w.includes("userflow"))).toBe(false);
-  });
-
-  it("says nothing for small nodes and nested children", async () => {
-    const c = ctx({ type: "FRAME", width: 200, height: 80, name: "Button", x: 0, y: 0 });
-    await create(c);
-    expect(c.warnings.some((w) => w.includes("userflow"))).toBe(false);
   });
 });
 

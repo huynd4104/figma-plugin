@@ -4,7 +4,7 @@
 
 **Một MCP server cho phép các AI agent đọc và vẽ trực tiếp lên canvas Figma — một cách an toàn.** Mã nguồn mở (MIT).
 
-Figma Plugin MCP kết hợp một MCP server chạy cục bộ (local) với một plugin đồng hành trên Figma Desktop. Khi kết nối Claude Code, Cursor, Codex hoặc bất kỳ agent nào hỗ trợ MCP, agent có thể kiểm tra file Figma và vẽ lên canvas bằng cách thực thi JavaScript thông qua proxy API `figma.*` — trong đó lớp plugin sẽ tự động chặn các lỗi thường biến "AI vẽ màn hình" thành "AI vẽ một mớ bị tràn viền, cắt xén lung tung". Công cụ này tạo và sử dụng component thật (variants, properties, instances), kiểm tra khả năng truy cập (accessibility), độ tuân thủ design system và tính responsive, đồng thời vẽ các sơ đồ BA mà một bản spec cần — userflow, activity, sequence, ERD, sitemap, state machine, use case, journey map, persona set — và tự động rà soát (proof-read) mô hình dữ liệu đằng sau mỗi sơ đồ.
+Figma Plugin MCP kết hợp một MCP server chạy cục bộ (local) với một plugin đồng hành trên Figma Desktop. Khi kết nối Claude Code, Cursor, Codex hoặc bất kỳ agent nào hỗ trợ MCP, agent có thể kiểm tra file Figma và vẽ lên canvas bằng cách thực thi JavaScript thông qua proxy API `figma.*` — trong đó lớp plugin sẽ tự động chặn các lỗi thường biến "AI vẽ màn hình" thành "AI vẽ một mớ bị tràn viền, cắt xén lung tung". Công cụ này tạo và sử dụng component thật (variants, properties, instances), đồng thời kiểm tra khả năng truy cập (accessibility), độ tuân thủ design system và tính responsive.
 
 Dự án này ra đời vì phần lớn các Figma MCP khác đẩy trách nhiệm kỷ luật về phía agent — những thứ mà agent thường không làm tốt: nhớ không được phủ một frame bán trong suốt đè lên trên, khai báo lại map token ở mỗi lần gọi, tự tính tay tọa độ x/y, hay nhìn ảnh chụp màn hình để đoán xem chữ có bị cắt không. Dự án này đưa toàn bộ kỷ luật đó vào server và plugin, đồng thời cung cấp cho agent một cơ chế có cấu trúc để tự kiểm chứng kết quả của mình.
 
@@ -19,11 +19,9 @@ Dự án này ra đời vì phần lớn các Figma MCP khác đẩy trách nhi�
 | **Chất lượng** | Kiểm tra Accessibility (độ tương phản WCAG, vùng chạm 44pt, chữ quá nhỏ, nút chưa đặt tên); kiểm tra Responsive (tạo bản sao màn hình, kéo giãn theo kích thước điện thoại / máy tính bảng / desktop và kiểm tra từng màn hình) |
 | **Code ↔ Figma** | Bản đồ ánh xạ giữa code component và Figma component (props ↔ variants và properties): xuất bản đồ khởi đầu, đối chiếu với file Figma, và dùng `render("Button", { tone, size, children })` để vẽ đúng variant Figma tương ứng |
 | **Tài nguyên (Assets)** | Icons, hình ảnh, overlays, gradients, đổi màu (recolor), prototype reactions; xóa pages và styles, dọn dẹp styles không dùng. Chèn ảnh bằng `loadImage({ filePath })` / `{ imageUrl }` — server tự đọc/tải, agent không phải cầm chuỗi base64; ảnh nền trong suốt do AI tự tách bằng `generateImage(prompt, { transparent: true })`; tự vẽ icon/minh họa bằng SVG thành vector chỉnh sửa được (`create({ type: "ICON", svg })`) |
-| **Sơ đồ BA / UX** | Userflow, activity có swimlanes, sequence, ERD, sitemap, state machine, use case, journey map, persona set; mũi tên tự bám theo khối hộp; chỉnh sửa sơ đồ tại chỗ; kiểm tra chéo mâu thuẫn giữa các sơ đồ |
 | **REST hybrid (PAT)** | Dán Figma personal access token ngay trong panel plugin (ô `REST Token`, Save/Clear, badge `Valid (@handle)` / `Expired / Invalid` / `Rate-limited`); token chỉ lưu trên máy bạn (`figma.clientStorage`), server giữ trong RAM, không ghi file, không log, không trả về cho agent. Đọc comments, trả lời/tạo comment, lịch sử phiên bản, đọc file **chưa mở** qua link hoặc `fileKey` (kể cả `generate_design_md`); mọi request REST hiện trong ACTIVITY với nhãn `[REST]` |
-| **FigJam · Slides · Motion** | Trong FigJam, `figma_diagram` vẽ bằng node gốc: userflow / activity / state / sitemap / usecase bằng shape + connector tự bám, persona / journey bằng sticky; section lưu model nên `update`/`patch` và kiểm tra chéo vẫn dùng được (sequence / erd giữ dạng frame). Đọc/tạo slide trong Figma Slides; đọc `motion` của prototype (trigger, SMART_ANIMATE, duration, easing bezier/spring, chuỗi CSS) để sinh code animation — cả với file **chưa mở** đọc qua REST (`url` / `fileKey`) |
+| **Slides · Motion** | Đọc/tạo slide trong Figma Slides; đọc `motion` của prototype (trigger, SMART_ANIMATE, duration, easing bezier/spring, chuỗi CSS) để sinh code animation — cả với file **chưa mở** đọc qua REST (`url` / `fileKey`) |
 | **Mở rộng** | Xuất/đọc file Code Connect `.figma.tsx` từ component map; chỉ mục design system đa file cục bộ (`.figma-cache/`, `search_design_index`); `htmlToFigma(url)` dựng trang web đang chạy thành cây auto-layout (Playwright tùy chọn); sinh ảnh (OpenAI / Gemini / Flux) và SVG (Anthropic) bằng API key của bạn (BYOK) — dán key ngay trong ô **AI Image Key** của panel plugin — rồi chèn lên canvas. Plugin không dùng được credit AI của Figma (Plugin API không có Figma AI), nên agent được hướng dẫn: icon/minh họa vector thì Claude tự viết SVG (không cần key); ảnh raster thì ưu tiên tool tạo ảnh của connector Figma chính thức nếu có (gói trả phí, tính credit Figma); BYOK chỉ là dự phòng cho gói Starter |
-| **Claude skills** | `/figma-userflow`, `/figma-activity`, `/figma-sequence`, `/figma-erd`, `/figma-sitemap`, `/figma-state`, `/figma-usecase`, `/figma-journey`, `/figma-persona` |
 
 ## Tại sao chọn dự án này
 
@@ -40,8 +38,6 @@ Dự án này ra đời vì phần lớn các Figma MCP khác đẩy trách nhi�
 | Sandbox JS | Cú pháp cũ/hạn chế (không có `?.`, `??`, spread) | Node `vm` — hỗ trợ đầy đủ ES hiện đại (optional chaining, nullish coalescing, spread, async/await) |
 | Báo lỗi | Ngoại lệ thô (bare exceptions) | Mọi lỗi đều có `{code, message, hint}` — `hint` chỉ rõ bước tiếp theo cần làm |
 | Chỉnh sửa tại chỗ | Tập trung vẽ mới từ đầu; thao tác rời rạc dễ xung đột với plugin đơn luồng | Quy trình ưu tiên vùng chọn (`readSelection` → sửa → `layout_audit`), sao chép instance-override, đổi màu đệ quy, sửa text an toàn với mixed-font; các lệnh ghi được tuần tự hóa theo từng kết nối để không bao giờ bị race condition |
-| Sơ đồ (Diagrams) | Render chữ Mermaid/PlantUML thành ảnh — mỗi sơ đồ là một ốc đảo tách biệt | Mỗi frame sơ đồ **lưu giữ mô hình dữ liệu gốc**: chỉnh sửa bằng `update` + `patch` thay vì vẽ lại từ đầu, và công cụ tự kiểm tra xem các sơ đồ trên cùng một trang có mâu thuẫn nhau không |
-| Quy tắc nghiệp vụ có con số | Con số `10 phút` bị gõ lặp lại ở 4 sơ đồ; sửa một chỗ, ba chỗ kia quên sửa | `options.policies` giữ giá trị tại một nơi duy nhất và nhãn tham chiếu qua `@hold-minutes` — nhãn không thể lệch khỏi giá trị gốc |
 
 Xem [`ARCHITECTURE.md`](./ARCHITECTURE.md) để hiểu đầy đủ lý do thiết kế và các cơ chế xử lý tận gốc đằng sau những mặc định này.
 
@@ -60,9 +56,9 @@ Xem [`ARCHITECTURE.md`](./ARCHITECTURE.md) để hiểu đầy đủ lý do thi�
 | **Agent Đọc dữ liệu & Mức độ sử dụng Token** | | | |
 | Đọc pages, layers, styles & metadata | ✅ (High) — JSON toàn bộ file | ✅ (High) | ✅ (High) |
 | Đọc vùng đang chọn trên canvas (`read_selection`) | ❌ (Phải tự truyền thủ công node ID) | ✅ (Medium) | ✅ (High — quy trình selection-first) |
-| Tối ưu Token (chi phí ngữ cảnh cho LLM) | ❌ (Low — JSON thô cực lớn, tốn rất nhiều token) | ✅ (Medium — ngữ cảnh đã cấu trúc) | ✅ (High — các `op` gọn nhẹ, `maxOutputChars`, sơ đồ dạng text) |
+| Tối ưu Token (chi phí ngữ cảnh cho LLM) | ❌ (Low — JSON thô cực lớn, tốn rất nhiều token) | ✅ (Medium — ngữ cảnh đã cấu trúc) | ✅ (High — các `op` gọn nhẹ, `maxOutputChars`) |
 | Lưu trạng thái xuyên suốt phiên (`state`) | ❌ | ❌ (Phải khai báo lại map ở mỗi lần gọi) | ✅ (High — `state` lưu bền vững theo phiên) |
-| Đọc quy tắc & tài liệu theo nhu cầu (`figma_rules`, `figma_docs`) | ❌ | ✅ (Medium — rules/skills) | ✅ (High — rule sheet từ design system thật + 16 chủ đề doc) |
+| Đọc quy tắc & tài liệu theo nhu cầu (`figma_rules`, `figma_docs`) | ❌ | ✅ (Medium — rules/skills) | ✅ (High — rule sheet từ design system thật + 7 chủ đề doc) |
 | Xuất bản snapshot `design-kit.md` chuẩn xác cho code | ❌ | ❌ | ✅ (High — `generate_design_md` kèm đầy đủ ID & cách dùng) |
 | **Ghi & Thao tác trực tiếp trên Canvas** | | | |
 | Tạo / sửa / xóa frames, text & shapes | ❌ (REST API chỉ đọc canvas) | ✅ (Medium — qua `use_figma` / tools) | ✅ (High — đầy đủ proxy `figma.*` + ES VM hiện đại) |
@@ -88,27 +84,21 @@ Xem [`ARCHITECTURE.md`](./ARCHITECTURE.md) để hiểu đầy đủ lý do thi�
 | Chẩn đoán lỗi kèm hướng dẫn (`code`, `message`, `hint`) | ❌ (Chỉ có HTTP status code) | ✅ (Low) | ✅ (High — gợi ý bước xử lý tiếp theo) |
 | **Chất lượng đầu ra: UI / Thiết kế trong Figma** | ❌ (Không vẽ được) | ✅ (Medium — dễ bị đè khung/cắt chữ) | ✅ (High — layout, token và component đã được kiểm chứng) |
 | **Chất lượng đầu ra: Code do Agent sinh ra** | ✅ (Low — JSON thô nhiễu, thiếu ngữ cảnh a11y/layout) | ✅ (High — Code Connect & ngữ cảnh tốt) | ✅ (High — `design-kit.md` + token chính xác + `render()`) |
-| **Sơ đồ BA / UX & Tài liệu Đặc tả** | | | |
-| Vẽ sơ đồ BA/UX (9 loại) | ❌ | ✅ (Medium — FigJam Mermaid) | ✅ (High — Userflow, Activity, Sequence, ERD, Sitemap, State, Use Case, Journey, Persona) |
-| Sơ đồ gắn với mô hình dữ liệu & sửa tại chỗ (`update`/`patch`) | ❌ | ❌ (Ảnh tĩnh / phải vẽ lại toàn bộ) | ✅ (High — lưu model trong frame, vá trực tiếp) |
-| Kiểm tra logic nghiệp vụ & kiểm tra chéo giữa các sơ đồ | ❌ | ❌ | ✅ (High — bắt ngõ cụt, thiếu PK/FK, lệch luồng...) |
-| Quy tắc nghiệp vụ tập trung một nguồn (`@policies`) | ❌ | ❌ | ✅ (High — chống lệch số liệu giữa các sơ đồ) |
-| Đường nối thông minh (kéo hộp thì mũi tên tự chạy theo) | ❌ | ✅ (Medium — connector của FigJam) | ✅ (High — tự động định tuyến lại khi di chuyển) |
 | **Sáng tạo AI, Media & Đa nền tảng Figma (Bản chính thức / Trả phí)** | | | |
 | Tạo ảnh AI & minh họa vector AI (`generate_image`, `generate_vector_illustration`) | ❌ | ✅ (High) | ✅ (Medium, BYOK) — `generateImage` (key OpenAI / Gemini / Flux của bạn, dán trong panel plugin) / `generateSvg` (key Anthropic, SVG đã làm sạch), chèn thẳng lên canvas |
 | Đọc ngữ cảnh Motion / Animation & keyframes (`get_motion_context`) | ❌ | ✅ (High) | ✅ (Medium) — transition của prototype dạng `motion` (SMART_ANIMATE, duration, bezier/spring, CSS); chưa có keyframes |
 | Tạo Custom Shaders, Generative Plugins & Weave AI workflows | ❌ | ✅ (High) | ❌ |
 | Chuyển Web/HTML chạy thực tế thành Figma Design (`generate_figma_design`) | ❌ | ✅ (High) | ✅ (Medium) — `htmlToFigma(url)` với Playwright tùy chọn: flex → auto-layout, font/màu theo CSS thật; ảnh là placeholder; mở mọi host http(s) (localhost, LAN, công khai) |
 | Xuất Video (`export_video`) | ❌ | ✅ (High) | ❌ |
-| Hỗ trợ FigJam, Figma Slides, tạo file mới & Branching (`create_branch`) | ❌ (Chỉ đọc) | ✅ (High) — Hỗ trợ gốc FigJam, Slides, Branching | ✅ (Medium) — Sơ đồ FigJam bằng node gốc cho 7/9 loại (shape + connector, sticky cho persona/journey), lưu model để patch; đọc/tạo slide cơ bản; chưa tạo file mới / branching |
+| Hỗ trợ FigJam, Figma Slides, tạo file mới & Branching (`create_branch`) | ❌ (Chỉ đọc) | ✅ (High) — Hỗ trợ gốc FigJam, Slides, Branching | ⚠️ (Low) — Đọc/tạo slide cơ bản; chưa tạo file mới / branching |
 | **Cộng tác & Dữ liệu Đám mây (Cloud Metadata)** | | | |
 | Bình luận (comments), lịch sử phiên bản & webhooks | ✅ (High) | ✅ (High) — Đọc/tương tác comments & cloud metadata | ✅ (Medium) — Đọc/đăng comments & lịch sử phiên bản qua PAT dán trong panel plugin; chưa có webhooks |
 
 ### Tóm tắt lựa chọn theo nhu cầu sử dụng
 
-- **Dùng hệ sinh thái Figma Cloud, AI sáng tạo & làm việc đa bề mặt:** **Official / Paid Figma MCP** vẫn mạnh hơn khi cần truy cập từ xa không cần cài đặt, tìm thư viện Design System toàn công ty (`search_design_system`), Code Connect đồng bộ cloud, shader / video / motion keyframe và Branching. **Figma Plugin MCP** nay đã có bản cơ bản chạy local cho nhiều mục trong số đó — sơ đồ FigJam gốc, Slides, motion của prototype, file Code Connect, HTML → Figma, sinh ảnh/SVG BYOK — ở mức hoàn thiện thấp hơn.
+- **Dùng hệ sinh thái Figma Cloud, AI sáng tạo & làm việc đa bề mặt:** **Official / Paid Figma MCP** vẫn mạnh hơn khi cần truy cập từ xa không cần cài đặt, tìm thư viện Design System toàn công ty (`search_design_system`), Code Connect đồng bộ cloud, shader / video / motion keyframe và Branching. **Figma Plugin MCP** nay đã có bản cơ bản chạy local cho nhiều mục trong số đó — Slides, motion của prototype, file Code Connect, HTML → Figma, sinh ảnh/SVG BYOK — ở mức hoàn thiện thấp hơn.
 - **Agent đọc Figma để viết code từ file hiện tại:** Cả **Official Figma MCP** và **Figma Plugin MCP** đều vượt trội hoàn toàn so với **REST API** vì tránh được việc tải các cục JSON thô khổng lồ làm cháy token của LLM. **Figma Plugin MCP** có thêm lợi thế xuất file snapshot `design-kit.md` ổn định và đọc được Variables ngay cả khi không dùng gói Enterprise.
-- **Agent thiết kế UI chính xác & vẽ sơ đồ BA/UX trên Figma Design:** **REST API** không vẽ được lên canvas. **Figma Plugin MCP** cho sản phẩm đầu ra ít lỗi bố cục hơn hẳn nhờ `layout_audit`, `a11y_audit`, `audit_design_system`, các mặc định an toàn (chống đè khung, chống mờ frame) và hệ thống sơ đồ gắn model giúp bắt lỗi cắt chữ, tương phản màu và logic nghiệp vụ trước khi con người xem ảnh chụp.
+- **Agent thiết kế UI chính xác trên Figma Design:** **REST API** không vẽ được lên canvas. **Figma Plugin MCP** cho sản phẩm đầu ra ít lỗi bố cục hơn hẳn nhờ `layout_audit`, `a11y_audit`, `audit_design_system`, và các mặc định an toàn (chống đè khung, chống mờ frame) giúp bắt lỗi cắt chữ, tương phản màu và giá trị nằm ngoài design system trước khi con người xem ảnh chụp.
 - **Tự động hóa không cần giao diện (CI/CD, webhooks, lịch sử phiên bản):** **Figma REST API (PAT)** là lựa chọn phù hợp khi không có sẵn phiên Figma Desktop đang mở.
 - **Figma Plugin MCP + PAT tùy chọn:** plugin vẫn là đường chính (không tốn quota, ghi được canvas, đọc đủ design system); token bổ sung comments, lịch sử phiên bản và đọc file chưa mở. Lưu ý gói tài khoản: ở **Starter**, quota đọc file qua REST hết sau vài lệnh (phải chờ nhiều ngày), nên hãy mở file khi có thể và coi REST là đường dự phòng thỉnh thoảng mới dùng.
 
@@ -117,7 +107,7 @@ Xem [`ARCHITECTURE.md`](./ARCHITECTURE.md) để hiểu đầy đủ lý do thi�
 1. Cài đặt và build MCP server.
 2. Đăng ký server vào trình soạn thảo của bạn (Cursor, Claude Code, Codex).
 3. Import plugin vào Figma Desktop và giữ cửa sổ plugin luôn mở.
-4. Yêu cầu agent gọi `figma_status`, sau đó là `figma_read` / `figma_write` / `figma_diagram`, rồi kiểm tra bằng `layout_audit`.
+4. Yêu cầu agent gọi `figma_status`, sau đó là `figma_read` / `figma_write`, rồi kiểm tra bằng `layout_audit`.
 
 ```bash
 git clone https://github.com/huyndbraly/figma-plugin.git
@@ -153,17 +143,14 @@ claude mcp add figma-plugin -s user -- /absolute/path/to/figma-plugin/scripts/fi
 | Công cụ | Mục đích |
 |---|---|
 | `figma_status` | Chẩn đoán kết nối chi tiết — trạng thái kết nối plugin, chế độ leader/follower, heartbeat, hàng đợi, sessions, trạng thái REST token (`restToken`: state/handle/bản che `figd_…a1b2`, không bao giờ là token) và danh sách `hints` theo thứ tự. Không bao giờ chỉ trả về mỗi boolean. |
-| `figma_read` | Đọc canvas thông qua tham số `op` (`get_document_info`, `get_selection`, `read_selection`, `get_design_context`, `get_design_system_kit`, `generate_design_md`, `search_nodes`, `find_component`, `get_instance_overrides`, `a11y_audit`, `audit_design_system`, `export_component_map`, `screenshot`, `layout_audit`, `get_diagram_spec`, `get_page_model`, `get_slides`, REST: `get_comments`, `get_versions`, chỉ mục cục bộ: `search_design_index`, `index_design_file`, ...) với phản hồi tiết kiệm token. Truyền `{ url }` hoặc `{ fileKey }` để đọc file chưa mở qua REST. |
+| `figma_read` | Đọc canvas thông qua tham số `op` (`get_document_info`, `get_selection`, `read_selection`, `get_design_context`, `get_design_system_kit`, `generate_design_md`, `search_nodes`, `find_component`, `get_instance_overrides`, `a11y_audit`, `audit_design_system`, `export_component_map`, `screenshot`, `layout_audit`, `get_slides`, REST: `get_comments`, `get_versions`, chỉ mục cục bộ: `search_design_index`, `index_design_file`, ...) với phản hồi tiết kiệm token. Truyền `{ url }` hoặc `{ fileKey }` để đọc file chưa mở qua REST. |
 | `figma_write` | Thực thi JavaScript (ES hiện đại) thông qua proxy `figma.*` để tạo/chỉnh sửa canvas — bao gồm components, variants, properties và instances. Biến `state` được giữ lại xuyên suốt phiên. |
 | `figma_rules` | Bảng quy tắc design system chỉ với một lần gọi (styles + variables + components) dưới dạng markdown — đọc trước khi vẽ để tái sử dụng thay vì hardcode. Để lưu đặc tả lâu dài, dùng `figma_read` với `op: "generate_design_md"` và lưu kết quả thành `design-kit.md`. |
-| `figma_diagram` | Vẽ **chín** loại sơ đồ từ mô hình mà **bạn** rút trích từ spec, mỗi loại đều kèm kiểm tra lỗi về *nội dung*, không chỉ là hình vẽ. `type:"activity"` — quy trình nghiệp vụ, có hoặc không có swimlanes: mỗi làn một chủ thể, luồng bàn giao giữa các làn; báo cáo chuyển giao chưa gắn nhãn, bước không có người phụ trách, nhánh rẽ không hợp nhất. `type:"sequence"` — trao đổi theo thời gian: các thành phần theo cột, thông điệp theo thứ tự liệt kê, thanh kích hoạt tự suy từ lời gọi và phản hồi, khối alt/loop; báo cáo lời gọi không có phản hồi, phản hồi không có lời gọi, alt thiếu else. `type:"state"` — vòng đời của MỘT thực thể: các trạng thái có thể giữ và mọi chuyển đổi hợp lệ viết theo `event [guard] / action`; báo cáo trạng thái không thể đi tới, trạng thái không thể thoát ra, hai chuyển đổi xung đột trên cùng một sự kiện. `type:"erd"` — mô hình dữ liệu: bảng, cột, khóa, quan hệ crow's-foot; báo cáo các lỗi dễ sập sau migration (thiếu khóa chính, khóa ngoại trỏ tới cột không tồn tại, quan hệ nhiều-nhiều thiếu bảng trung gian). `type:"userflow"` — các màn hình người dùng đi qua, từ đồ thị hoặc mermaid `flowchart`; báo cáo câu hỏi chỉ có một lối ra, ngõ cụt, màn hình không thể truy cập. `type:"sitemap"` — cấu trúc trang của sản phẩm và quan hệ chứa nhau, vẽ dạng cây gọn gàng; báo cáo trang mồ côi, mục rỗng không có trang con, độ sâu quá lớn khó điều hướng, và đối chiếu chéo với userflows trên cùng trang. `type:"usecase"` — tác nhân (actors), use cases trong ranh giới hệ thống, `«include»`/`«extend»`/kế thừa; báo cáo actor không dùng gì và use case không ai khởi tạo được. `type:"journey"` — hành trình một persona qua một kịch bản kèm đường cong cảm xúc; báo cáo điểm trũng cảm xúc chưa có pain point và pain point chưa có cơ hội cải thiện. `type:"persona"` — thẻ chân dung người dùng mục tiêu; báo cáo thiếu nguồn nghiên cứu, thiếu persona chính, persona thiếu mục tiêu hoặc nỗi đau. Có thể viết ở dạng `text` rút gọn chỉ tốn ~1/3 lượng token, vẽ cả bộ trong một lần gọi (`diagrams: [...]`, tự động sắp xếp vị trí), và **chỉnh sửa** bằng `update` + `patch` thay vì vẽ lại từ đầu. Mọi lần vẽ đều được kiểm tra chéo với các sơ đồ khác trên trang. Với 6 loại sơ đồ đồ thị, mũi tên luôn tự bám vào hộp: kéo hộp đi đâu, các đường nối tự định tuyến lại theo đó. |
-| `figma_docs` | Tài liệu tra cứu theo nhu cầu: `rules` \| `layout` \| `api` \| `tokens` \| `icons` \| `recipes` \| `style` \| `userflow` \| `activity` \| `erd` \| `sequence` \| `sitemap` \| `state` \| `usecase` \| `journey` \| `persona`. Đọc `style` khi chưa có design system sẵn — đây là bộ thang đo/bảng màu/độ nổi trung tính mặc định để dùng thay cho việc tự bịa giá trị. |
+| `figma_docs` | Tài liệu tra cứu theo nhu cầu: `rules` \| `layout` \| `api` \| `tokens` \| `icons` \| `recipes` \| `style`. Đọc `style` khi chưa có design system sẵn — đây là bộ thang đo/bảng màu/độ nổi trung tính mặc định để dùng thay cho việc tự bịa giá trị. |
 
 Tham khảo đầy đủ tham số cho mọi thao tác và mọi phương thức `figma.*`: [`docs/TOOLS.md`](./docs/TOOLS.md).
 
-## Diagram skills
-
-Thư mục [`.claude/skills/`](./.claude/skills/) cung cấp sẵn một skill cho mỗi loại sơ đồ — `/figma-userflow`, `/figma-activity`, `/figma-sequence`, `/figma-state`, `/figma-erd`, `/figma-sitemap`, `/figma-usecase`, `/figma-journey`, `/figma-persona` — cùng các quy tắc chung (kiểm tra kết nối trước khi chạy, 4 mức độ "đúng", vòng lặp xử lý findings, bước kiểm chứng). Hãy copy chúng vào `.claude/skills/` trong dự án của bạn. Xem [`.claude/skills/README.md`](./.claude/skills/README.md).
+> Tool `figma_diagram` (sơ đồ BA/UX) đã được gỡ bỏ (removed) vì bản này chỉ dùng cho thiết kế UI; branch `archive/with-diagrams` vẫn giữ nguyên nó.
 
 ## Ví dụ: `figma_write`
 
@@ -255,7 +242,7 @@ Mọi thao tác — dù đi thẳng qua leader hay chuyển tiếp từ follower
 - [`docs/TOOLS.md`](./docs/TOOLS.md) — tài liệu đầy đủ về các tool + `figma.*` API, mã lỗi
 - [`docs/MIGRATION.md`](./docs/MIGRATION.md) — hướng dẫn chuyển đổi từ `figma-ui-mcp`
 - [`docs/RECIPES.md`](./docs/RECIPES.md) — sổ tay công thức thực hành
-- [`docs/DEMO-PROMPT.md`](./docs/DEMO-PROMPT.md) — prompt mẫu chạy thử mọi loại sơ đồ kèm màn hình mobile
+- [`docs/DEMO-PROMPT.md`](./docs/DEMO-PROMPT.md) — prompt mẫu chạy thử end-to-end: bộ component và các màn hình mobile
 - [`ARCHITECTURE.md`](./ARCHITECTURE.md) — mục tiêu thiết kế và cấu trúc bên trong
 
 ## Giấy phép

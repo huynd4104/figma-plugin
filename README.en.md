@@ -4,7 +4,7 @@
 
 **An MCP server that lets AI agents read and draw on the Figma canvas — safely.** Open source (MIT).
 
-Figma Plugin MCP pairs a local MCP server with a companion Figma plugin. Point Claude Code, Cursor, Codex or any MCP-capable agent at it, and the agent can inspect a Figma file and draw into it by executing JavaScript against a `figma.*` proxy API — with the plugin layer catching the mistakes that usually turn "AI draws a screen" into "AI draws an overflowing, half-clipped mess." It builds and uses real components (variants, properties, instances), it audits accessibility, design-system compliance and responsiveness, and it draws the BA diagrams a spec needs — userflow, activity, sequence, ERD, sitemap, state machine, use case, journey map, persona set — and proof-reads the model behind each one.
+Figma Plugin MCP pairs a local MCP server with a companion Figma plugin. Point Claude Code, Cursor, Codex or any MCP-capable agent at it, and the agent can inspect a Figma file and draw into it by executing JavaScript against a `figma.*` proxy API — with the plugin layer catching the mistakes that usually turn "AI draws a screen" into "AI draws an overflowing, half-clipped mess." It builds and uses real components (variants, properties, instances) and audits accessibility, design-system compliance and responsiveness.
 
 It exists because most Figma MCPs make agents responsible for discipline they don't have: remembering never to overlay a semi-transparent frame, re-declaring token maps every call, manually computing x/y offsets, eyeballing screenshots to check for clipping. This project moves that discipline into the server and plugin, and gives the agent a structured way to verify its own work.
 
@@ -19,11 +19,9 @@ It exists because most Figma MCPs make agents responsible for discipline they do
 | **Quality** | Accessibility audit (WCAG contrast, 44pt tap targets, small text, unnamed controls); responsive audit (a copy of the screen stretched to phone / tablet / desktop viewports and audited at each) |
 | **Code ↔ Figma** | A component map between code components and Figma components (props ↔ variants and properties): export a starting map, check it against the file, and `render("Button", { tone, size, children })` the exact Figma variant |
 | **Assets** | Icons, images, overlays, gradients, recolor, prototype reactions; delete pages and styles, sweep unused styles. Place images with `loadImage({ filePath })` / `{ imageUrl }` — the server reads or downloads them, so the agent never handles base64; transparent-background images cut out by the model itself with `generateImage(prompt, { transparent: true })`; draw icons / illustrations as SVG into editable vectors (`create({ type: "ICON", svg })`) |
-| **BA / UX diagrams** | Userflow, activity with swimlanes, sequence, ERD, sitemap, state machine, use case, journey map, persona set; arrows follow the boxes; edit a diagram in place; cross-check diagrams against each other |
 | **REST hybrid (PAT)** | Paste a Figma personal access token right in the plugin panel (`REST Token` field, Save/Clear, live badge `Valid (@handle)` / `Expired / Invalid` / `Rate-limited`); stored on your machine only (`figma.clientStorage`), held in RAM by the server, never written to a file, logged or returned to an agent. Read comments, reply / post comments, version history, read files that are **not open** from a link or `fileKey` (`generate_design_md` included); every REST request shows in ACTIVITY tagged `[REST]` |
-| **FigJam · Slides · Motion** | In FigJam, `figma_diagram` draws with native nodes: userflow / activity / state / sitemap / usecase as shapes + self-attaching connectors, persona / journey as stickies; the section stores the model, so `update`/`patch` and cross-checks still work (sequence / erd keep their frame drawing). Read and add slides in Figma Slides; read prototype `motion` (trigger, SMART_ANIMATE, duration, bezier/spring easing, a CSS timing string) to generate animation code — also for a file that is **not open**, read through REST (`url` / `fileKey`) |
+| **Slides · Motion** | Read and add slides in Figma Slides; read prototype `motion` (trigger, SMART_ANIMATE, duration, bezier/spring easing, a CSS timing string) to generate animation code — also for a file that is **not open**, read through REST (`url` / `fileKey`) |
 | **Extensions** | Export / read Code Connect `.figma.tsx` files from the component map; a local multi-file design-system index (`.figma-cache/`, `search_design_index`); `htmlToFigma(url)` rebuilds a running web page as an auto-layout tree (optional Playwright); generate images (OpenAI / Gemini / Flux) and SVGs (Anthropic) with your own API key (BYOK) — pasted into the plugin panel's **AI Image Key** field — and place them on the canvas. The plugin cannot spend Figma AI credits (the Plugin API has no Figma AI), so the agent is told: vector icons/illustrations — Claude writes the SVG itself (no key); raster images — prefer the official Figma connector's image tool when present (paid seat, Figma credits); BYOK is the fallback for Figma Starter |
-| **Claude skills** | `/figma-userflow`, `/figma-activity`, `/figma-sequence`, `/figma-erd`, `/figma-sitemap`, `/figma-state`, `/figma-usecase`, `/figma-journey`, `/figma-persona` |
 
 ## Why this one
 
@@ -40,8 +38,6 @@ It exists because most Figma MCPs make agents responsible for discipline they do
 | Sandbox JS | Restricted/older syntax (no `?.`, `??`, spread) | Node `vm` — full modern ES (optional chaining, nullish coalescing, spread, async/await) |
 | Errors | Bare exceptions | Every failure carries `{code, message, hint}` — the hint is the next concrete step |
 | Edit-in-place | Draw-from-scratch focus; per-op fights the single-threaded plugin | Selection-first workflow (`readSelection` → modify → `layout_audit`), instance-override copying, recursive recolor, mixed-font-safe text edits; writes serialized per connection so mutations never race |
-| Diagrams | Mermaid/plantuml text rendered to an image — each diagram an island | Every diagram frame **stores the model it was drawn from**: change one with `update` + `patch` instead of re-authoring it, and let the tools ask whether the diagrams on the page contradict each other |
-| Business rules with a number | The `10 minutes` retyped into four diagrams; one gets updated, the others don't | `options.policies` holds the value once and labels reference it as `@hold-minutes` — a label cannot drift from a number it doesn't hold |
 
 See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full design rationale and the root-cause fixes behind these defaults.
 
@@ -60,9 +56,9 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full design rationale and the
 | **Agent Reading & Token Usage** | | | |
 | Read pages, layers, styles & metadata | ✅ (High) — Full file JSON | ✅ (High) | ✅ (High) |
 | Read current canvas selection (`read_selection`) | ❌ (Requires node IDs manually) | ✅ (Medium) | ✅ (High — selection-first workflow) |
-| Token efficiency (LLM context cost) | ❌ (Low — raw JSON tree is huge) | ✅ (Medium — structured context) | ✅ (High — compact ops, `maxOutputChars`, text diagrams) |
+| Token efficiency (LLM context cost) | ❌ (Low — raw JSON tree is huge) | ✅ (Medium — structured context) | ✅ (High — compact ops, `maxOutputChars`) |
 | Persistent session state across calls | ❌ | ❌ (Re-declares maps every call) | ✅ (High — persistent `state` per session) |
-| On-demand rules & docs (`figma_rules`, `figma_docs`) | ❌ | ✅ (Medium — rules/skills) | ✅ (High — live design-system rule sheet + 16 doc topics) |
+| On-demand rules & docs (`figma_rules`, `figma_docs`) | ❌ | ✅ (Medium — rules/skills) | ✅ (High — live design-system rule sheet + 7 doc topics) |
 | Machine-grounded `design-kit.md` snapshot | ❌ | ❌ | ✅ (High — `generate_design_md` with exact IDs & usage) |
 | **Writing & Canvas Manipulation** | | | |
 | Create / edit / delete frames, text & shapes | ❌ (Read-only canvas) | ✅ (Medium — via `use_figma` / tools) | ✅ (High — full `figma.*` proxy + modern ES VM) |
@@ -88,27 +84,21 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full design rationale and the
 | Actionable error diagnostics (`code`, `message`, `hint`) | ❌ (HTTP status codes) | ✅ (Low) | ✅ (High — structured next-step hints) |
 | **Output quality: UI / Design in Figma** | ❌ (Cannot draw) | ✅ (Medium — prone to overlap/clipping) | ✅ (High — verified layout, tokens, real components) |
 | **Output quality: Generated Code by Agent** | ✅ (Low — noisy raw JSON, no a11y/layout hints) | ✅ (High — strong Code Connect & context) | ✅ (High — `design-kit.md` + exact tokens + `render()`) |
-| **BA / UX Diagrams & Specs** | | | |
-| Generate BA/UX diagrams (9 types) | ❌ | ✅ (Medium — FigJam Mermaid) | ✅ (High — Userflow, Activity, Sequence, ERD, Sitemap, State, Use Case, Journey, Persona) |
-| Model-backed diagrams & in-place `update`/`patch` | ❌ | ❌ (Static/re-authored) | ✅ (High — model stored in frame, patch in-place) |
-| Semantic content linting & cross-diagram checks | ❌ | ❌ | ✅ (High — catches dead ends, missing PK/FK, etc.) |
-| Single-source business policies (`@policies`) | ❌ | ❌ | ✅ (High — prevents number/rule drift across diagrams) |
-| Smart connectors (arrows stay attached) | ❌ | ✅ (Medium — FigJam connectors) | ✅ (High — re-routes automatically on move) |
 | **AI Creative, Media & Multi-Surface Figma (Official / Paid)** | | | |
 | AI Image & Vector Illustration generation (`generate_image`, `generate_vector_illustration`) | ❌ | ✅ (High) | ✅ (Medium, BYOK) — `generateImage` (your OpenAI / Gemini / Flux key, pasted in the plugin panel) / `generateSvg` (your Anthropic key, sanitised SVG), placed on the canvas |
 | Motion / Animation context & keyframes (`get_motion_context`) | ❌ | ✅ (High) | ✅ (Medium) — prototype transitions as `motion` (SMART_ANIMATE, duration, bezier/spring, CSS); no keyframes |
 | Custom Shaders, Generative Plugins & Weave AI workflows | ❌ | ✅ (High) | ❌ |
 | Live Web / HTML → Editable Figma Design (`generate_figma_design`) | ❌ | ✅ (High) | ✅ (Medium) — `htmlToFigma(url)` with optional Playwright: flex → auto-layout, computed fonts/colours; images as placeholders; opens any http(s) host (localhost, LAN, public) |
 | Video export (`export_video`) | ❌ | ✅ (High) | ❌ |
-| FigJam, Figma Slides, new file creation & Branching (`create_branch`) | ❌ (Read-only) | ✅ (High) — Native FigJam, Slides, Branching | ✅ (Medium) — Native FigJam drawing for 7 of 9 diagram kinds (shapes + connectors, stickies for persona/journey), model stored for patches; basic Slides read/create; no new files or branching |
+| FigJam, Figma Slides, new file creation & Branching (`create_branch`) | ❌ (Read-only) | ✅ (High) — Native FigJam, Slides, Branching | ⚠️ (Low) — Basic Slides read/create; no new files or branching |
 | **Collaboration & Cloud Metadata** | | | |
 | Comments, version history & webhooks | ✅ (High) | ✅ (High) — Read/manage comments & cloud metadata | ✅ (Medium) — Read/post comments & version history through the plugin-panel PAT; no webhooks |
 
 ### Key Takeaways by Use Case
 
-- **Cloud ecosystem, AI creative tools & multi-surface Figma:** **Official / Paid Figma MCP** is still stronger for zero-setup remote access, org-wide Design System library search (`search_design_system`), cloud-synced Dev Mode Code Connect, shaders / video / keyframe motion, and Branching. **Figma Plugin MCP** now covers the basics of several of these locally — FigJam-native diagrams, Slides, prototype motion, Code Connect files, HTML → Figma, BYOK image/SVG — at a lower level of polish.
+- **Cloud ecosystem, AI creative tools & multi-surface Figma:** **Official / Paid Figma MCP** is still stronger for zero-setup remote access, org-wide Design System library search (`search_design_system`), cloud-synced Dev Mode Code Connect, shaders / video / keyframe motion, and Branching. **Figma Plugin MCP** now covers the basics of several of these locally — Slides, prototype motion, Code Connect files, HTML → Figma, BYOK image/SVG — at a lower level of polish.
 - **Agent reading Figma to write code from an open file:** Both **Official Figma MCP** and **Figma Plugin MCP** outperform the **REST API** by avoiding huge raw JSON payloads that burn LLM context tokens. **Figma Plugin MCP** additionally exports a deterministic `design-kit.md` snapshot and reads Variables on non-Enterprise plans.
-- **Agent designing accurate UI & BA/UX diagrams on Figma Design:** **REST API** cannot write to the canvas at all. **Figma Plugin MCP** produces cleaner layout outputs than typical MCPs because `layout_audit`, `a11y_audit`, `audit_design_system`, safe defaults, and model-backed diagrams catch clipping, contrast, and logic errors before a human reviews a screenshot.
+- **Agent designing accurate UI on Figma Design:** **REST API** cannot write to the canvas at all. **Figma Plugin MCP** produces cleaner layout outputs than typical MCPs because `layout_audit`, `a11y_audit`, `audit_design_system` and safe defaults catch clipping, contrast and off-system values before a human reviews a screenshot.
 - **Headless automation & cloud metadata (CI/CD, webhooks, version history):** **Figma REST API (PAT)** is the right tool when no Figma Desktop session is available.
 - **Figma Plugin MCP + optional PAT:** the plugin stays the main path (no quota, writes, full design-system access); the token adds comments, version history and reads of files that are not open. Mind the plan: on **Starter** the REST file-read quota runs out after a handful of calls (days to reset), so open the file whenever you can and treat REST as the occasional fallback.
 
@@ -117,7 +107,7 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full design rationale and the
 1. Install and build the MCP server.
 2. Register it in your editor (Cursor, Claude Code, Codex).
 3. Import the plugin into Figma Desktop and keep its window open.
-4. Ask the agent to call `figma_status`, then `figma_read` / `figma_write` / `figma_diagram`, then `layout_audit`.
+4. Ask the agent to call `figma_status`, then `figma_read` / `figma_write`, then `layout_audit`.
 
 ```bash
 git clone https://github.com/huyndbraly/figma-plugin.git
@@ -153,17 +143,14 @@ claude mcp add figma-plugin -s user -- /absolute/path/to/figma-plugin/scripts/fi
 | Tool | Purpose |
 |---|---|
 | `figma_status` | Rich connection diagnostics — plugin connection, leader/follower mode, heartbeat, queue, sessions, the REST token's state (`restToken`: state/handle/masked `figd_…a1b2`, never the token), and an ordered `hints` list. Never a bare boolean. |
-| `figma_read` | Read the canvas via an `op` enum (`get_document_info`, `get_selection`, `read_selection`, `get_design_context`, `get_design_system_kit`, `generate_design_md`, `search_nodes`, `find_component`, `get_instance_overrides`, `a11y_audit`, `audit_design_system`, `export_component_map`, `screenshot`, `layout_audit`, `get_diagram_spec`, `get_page_model`, `get_slides`, REST: `get_comments`, `get_versions`, local index: `search_design_index`, `index_design_file`, ...) with token-frugal responses. Pass `{ url }` or `{ fileKey }` to read a file that is not open through REST. |
+| `figma_read` | Read the canvas via an `op` enum (`get_document_info`, `get_selection`, `read_selection`, `get_design_context`, `get_design_system_kit`, `generate_design_md`, `search_nodes`, `find_component`, `get_instance_overrides`, `a11y_audit`, `audit_design_system`, `export_component_map`, `screenshot`, `layout_audit`, `get_slides`, REST: `get_comments`, `get_versions`, local index: `search_design_index`, `index_design_file`, ...) with token-frugal responses. Pass `{ url }` or `{ fileKey }` to read a file that is not open through REST. |
 | `figma_write` | Execute modern-ES JavaScript against the `figma.*` proxy to create/modify the canvas — including components, variants, properties and instances. `state` persists per session. |
 | `figma_rules` | One-call design-system rule sheet (styles + variables + components) as markdown — read before drawing so you reuse instead of hardcode. For a durable spec, use `figma_read` op `generate_design_md` and save the returned markdown as `design-kit.md`. |
-| `figma_diagram` | Draw **nine** diagram kinds from a model **you** derived from the spec, each with findings on the *content*, not the drawing. `type:"activity"` — a business process, with swimlanes or without: one band per owner, the handoffs between bands; reports an unlabelled handoff, a step nobody owns, a fork that never joins. `type:"sequence"` — an exchange over time: participants as columns, messages in the order you list them, activation bars derived from the calls and their replies, alt/loop blocks; reports a call nobody answers, a reply with no call, an alt with no else. `type:"state"` — the lifecycle of ONE entity: the values it can hold and every change that is allowed, written `event [guard] / action`; reports a state nothing can reach, a state nothing can leave, two transitions racing on one event. `type:"erd"` — a data model: tables, columns, keys, crow's-foot cardinality; reports what bites after a migration (no primary key, a foreign key to a column that does not exist, a many-to-many with no join table). `type:"userflow"` — the screens a user moves through, from a graph or a mermaid `flowchart`; reports a question with one way out, a dead end, an unreachable screen. `type:"sitemap"` — the pages a product is made of and what contains what, drawn as a tidy tree; reports an orphan page, a section with nothing under it, a depth nobody will navigate, and cross-checks against the userflows on the page. `type:"usecase"` — actors, use cases inside a system boundary, «include»/«extend»/generalization; reports an actor that uses nothing and a use case nobody can start. `type:"journey"` — one persona through one scenario with an emotion curve; reports a low point with no pain and a pain with no opportunity. `type:"persona"` — one card per person the product is for; reports a missing research source, no primary, a persona with no goal or pain. Write any of them in the compact `text` form at ~a third of the tokens, draw a whole set in one call (`diagrams: [...]`, placed for you), and **change** one with `update` + `patch` instead of re-authoring it. Every draw is cross-checked against the other diagrams on the page. On the six graph kinds arrows stay attached: drag a box and every line touching it re-routes. |
-| `figma_docs` | On-demand documentation: `rules` \| `layout` \| `api` \| `tokens` \| `icons` \| `recipes` \| `style` \| `userflow` \| `activity` \| `erd` \| `sequence` \| `sitemap` \| `state` \| `usecase` \| `journey` \| `persona`. Read `style` when there's no design system to reuse — it's the brand-neutral default scale/palette/elevation to fall back on instead of inventing values. |
+| `figma_docs` | On-demand documentation: `rules` \| `layout` \| `api` \| `tokens` \| `icons` \| `recipes` \| `style`. Read `style` when there's no design system to reuse — it's the brand-neutral default scale/palette/elevation to fall back on instead of inventing values. |
 
 Full parameter reference for every operation and every `figma.*` method: [`docs/TOOLS.md`](./docs/TOOLS.md).
 
-## Diagram skills
-
-[`.claude/skills/`](./.claude/skills/) ships a skill per diagram kind — `/figma-userflow`, `/figma-activity`, `/figma-sequence`, `/figma-state`, `/figma-erd`, `/figma-sitemap`, `/figma-usecase`, `/figma-journey`, `/figma-persona` — plus the discipline they share (the connection gate, the four levels of "correct", the findings loop, verification). Copy them into `.claude/skills/` in your project. See [`.claude/skills/README.md`](./.claude/skills/README.md).
+> The `figma_diagram` tool (BA/UX diagrams) was removed: this build is for UI design only. Branch `archive/with-diagrams` keeps it.
 
 ## Example: `figma_write`
 
@@ -263,7 +250,7 @@ Every operation — leader-direct or follower-forwarded — passes through one `
 - [`docs/TOOLS.md`](./docs/TOOLS.md) — full tool + `figma.*` API reference, error codes
 - [`docs/MIGRATION.md`](./docs/MIGRATION.md) — migrating from `figma-ui-mcp`
 - [`docs/RECIPES.md`](./docs/RECIPES.md) — practical cookbook
-- [`docs/DEMO-PROMPT.md`](./docs/DEMO-PROMPT.md) — a paste-ready prompt that demos every diagram kind plus mobile screens
+- [`docs/DEMO-PROMPT.md`](./docs/DEMO-PROMPT.md) — a paste-ready end-to-end prompt: a component set and mobile screens
 - [`ARCHITECTURE.md`](./ARCHITECTURE.md) — design goals and internals
 
 ## License

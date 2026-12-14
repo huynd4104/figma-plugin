@@ -3,7 +3,7 @@ import { Operation, OPERATIONS } from "../../shared/protocol.js";
 import { HandlerContext } from "../context.js";
 
 import { create } from "./create.js";
-import { createFigjamDiagram, getSlides, createSlide } from "./surfaces.js";
+import { getSlides, createSlide } from "./surfaces.js";
 import {
   modify,
   deleteNode,
@@ -55,8 +55,6 @@ import {
 } from "./design-system.js";
 import { screenshot, exportNode } from "./export.js";
 import { layoutAudit } from "./audit.js";
-import { getDiagramSpec } from "./diagram-spec.js";
-import { getPageModel } from "./page-model.js";
 import {
   setSelectionColors,
   setGradient,
@@ -64,15 +62,6 @@ import {
   setReactions,
 } from "./paint-edit.js";
 import { setupTextStyles, setTextStyle, setupEffectStyles } from "./styles.js";
-import { createUserflow } from "./userflow.js";
-import { createActivity } from "./activity.js";
-import { createErd } from "./erd.js";
-import { createSequence } from "./sequence.js";
-import { createState } from "./state.js";
-import { createSitemap } from "./sitemap.js";
-import { reflowDiagram } from "./diagram.js";
-import { pauseLive, resumeLive } from "../diagram-live.js";
-import { endDrawing } from "../diagram-apply.js";
 import { deletePage, deleteStyle, deleteUnusedStyles } from "./cleanup.js";
 import {
   findComponent,
@@ -96,34 +85,8 @@ import {
   checkComponentMap,
 } from "./components.js";
 import { a11yAudit, auditDesignSystem, applyDesignSystem, responsiveAudit } from "./quality.js";
-import { createBoard } from "./board.js";
 
 export type Handler = (ctx: HandlerContext) => Promise<unknown>;
-
-/**
- * Hold the live re-router for the length of one draw.
- *
- * Wrapped HERE and not at the dispatcher because there are three places a
- * handler gets called — the op path, the `batch` loop and the direct message
- * path — and a guard that has to be remembered in three places is a guard that
- * will be missed in one. Wrapping the registry entry covers every caller and
- * every future one.
- *
- * `finally`, so a handler that throws still releases it. Counted inside
- * diagram-live, so a `batch` of several draws nests correctly.
- */
-function whileDrawing(handler: Handler): Handler {
-  return async (ctx: HandlerContext): Promise<unknown> => {
-    pauseLive();
-    try {
-      return await handler(ctx);
-    } finally {
-      // Before resuming, so the queued pass sees a frame that is finished.
-      endDrawing(ctx);
-      resumeLive();
-    }
-  };
-}
 
 /**
  * The registry is keyed by every Operation in OPERATIONS. A completeness check
@@ -154,8 +117,6 @@ export const HANDLERS: Record<Operation, Handler> = {
   get_fonts: getFonts,
   export_tokens: exportTokens,
   layout_audit: layoutAudit,
-  get_diagram_spec: getDiagramSpec,
-  get_page_model: getPageModel,
   read_selection: readSelection,
   find_component: findComponent,
   get_instance_overrides: getInstanceOverrides,
@@ -207,13 +168,6 @@ export const HANDLERS: Record<Operation, Handler> = {
   set_reactions: setReactions,
   set_variable_mode: setVariableMode,
   set_annotations: setAnnotations,
-  create_userflow: whileDrawing(createUserflow),
-  create_activity: whileDrawing(createActivity),
-  create_erd: whileDrawing(createErd),
-  create_sequence: whileDrawing(createSequence),
-  create_state: whileDrawing(createState),
-  create_sitemap: whileDrawing(createSitemap),
-  reflow_diagram: whileDrawing(reflowDiagram),
   // components and instances
   find_or_create_component: findOrCreateComponent,
   componentize: componentize,
@@ -232,8 +186,6 @@ export const HANDLERS: Record<Operation, Handler> = {
   reset_instance_overrides: resetInstanceOverrides,
   apply_design_system: applyDesignSystem,
   responsive_audit: responsiveAudit,
-  create_board: whileDrawing(createBoard),
-  create_figjam_diagram: whileDrawing(createFigjamDiagram),
   create_slide: createSlide,
 };
 

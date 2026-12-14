@@ -158,53 +158,6 @@ await figma.setTextStyle(oldTitle.id, "Title 02");
 Unknown token/style names throw with candidates BEFORE creating anything —
 a typo cannot silently produce an unstyled node.
 
-## Map the userflow before drawing the screens
-
-Ask the user first — *"map the userflow first, then draw the UI?"* — then derive
-the graph YOURSELF from the spec/PRD: the screens, the happy path, every error
-and edge case. Draw it, read the findings, fill the holes, draw the screens.
-
-\`\`\`js
-// 1. Check the graph before anything reaches the canvas.
-const check = await figma.userflow({ title: "Checkout", options: { dryRun: true },
-  nodes: [
-    { id: "cart",  label: "Cart",        kind: "screen",   screenId: "2.1", slug: "cart" },
-    { id: "pay",   label: "Payment ok?", kind: "decision" },
-    { id: "done",  label: "Order placed", kind: "terminal" },
-    { id: "err",   label: "E-402 · declined", kind: "state", cls: "error" },
-  ],
-  edges: [
-    { from: "cart", to: "pay",  label: "Pay" },
-    { from: "pay",  to: "done", label: "yes" },
-    { from: "pay",  to: "err",  label: "no" },
-    { from: "err",  to: "cart", label: "Try another card", kind: "return" },
-  ],
-});
-check.warnings; // "Decision … has 1 way out", "Dead end …", "no entry point", …
-
-// 2. Draw it once the graph holds up.
-const flow = await figma.userflow({ title: "Checkout", x: 80, y: 200, nodes, edges,
-  options: { linkScreens: true } });
-
-// 3. Draw the screens, naming each artboard after its screenId.
-await figma.create({ type: "FRAME", name: "2.1 · cart", x: 80, y: 200 + flow.stats.h + 120,
-  width: 390, height: 844, fill: "#ffffff" });
-\`\`\`
-
-- \`kind\`: \`screen\` · \`state\` · \`decision\` (needs ≥2 labelled branches) ·
-  \`external\`/\`terminal\` (the only legitimate dead ends).
-- \`kind:"return"\` on an edge = cancel / retry / back: drawn dashed in a side
-  gutter and kept out of the rank maths.
-- Name each artboard so it contains the \`screenId\` as a whole token
-  ("2.1 · cart"), then \`options.linkScreens\` clicks through from flow to design.
-- CJK/Hangul labels need \`options.font\` (Inter draws them blank).
-- Adding screens later? \`create\` warns you when the page's flow does not contain
-  the screen you just drew — ask the user whether to update the flow too.
-- The arrows stay attached to the boxes: while the plugin is open, dragging or
-  resizing a box re-routes every line touching it. Rearranged with the plugin
-  closed? \`await figma.reflowDiagram()\` puts them back.
-- Full reference: figma_docs(section="userflow").
-
 ## Prototype: wire click → navigate
 Turn static frames into a clickable prototype. \`setReactions\` REPLACES the
 node's reactions (like setEffects replaces effects); \`[]\` clears them.

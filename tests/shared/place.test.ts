@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { findFreeSpot, PLACE_GUTTER } from "../../src/shared/diagram/place.js";
+import { findFreeSpot, PLACE_GUTTER } from "../../src/shared/place.js";
 
 /**
  * The live report this exists for: "gen mấy này mà đè lên UI cũ không ổn đâu".

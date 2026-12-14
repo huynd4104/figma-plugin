@@ -81,7 +81,7 @@ function mutates(op: string): boolean {
  * every diagram on it twice.
  */
 function mayHaveCompletedHint(op: string): string {
-  return `The Figma plugin was NOT cancelled — "${op}" may well have completed. Do NOT simply retry: check with figma_read op:"get_page_model" (or get_design_context) first, and if the frame is there, use \`update\` with its id rather than drawing a second one.`;
+  return `The Figma plugin was NOT cancelled — "${op}" may well have completed. Do NOT simply retry: check with figma_read op:"search_nodes" (or get_design_context) first, and if the node is there, modify it rather than drawing a second one.`;
 }
 
 /**
@@ -427,7 +427,7 @@ class PluginConnection {
               // usually finishes. Saying only "timed out" invites a retry, and a
               // retry of a draw that actually landed is how a page ends up with
               // every diagram on it twice. Ask before repeating the work.
-              `The Figma plugin did not answer in time, but it was NOT cancelled — "${op}" may well have completed. Do NOT simply retry: check with figma_read op:"get_page_model" (or get_design_context) first, and if the frame is there, use \`update\` with its id rather than drawing a second one. figma_status shows whether the window is throttled (lastHeartbeatMs well over ~2s means it is in the background).`
+              `The Figma plugin did not answer in time, but it was NOT cancelled — "${op}" may well have completed. Do NOT simply retry: check with figma_read op:"search_nodes" (or get_design_context) first, and if the node is there, modify it rather than drawing a second one. figma_status shows whether the window is throttled (lastHeartbeatMs well over ~2s means it is in the background).`
             : "The Figma plugin did not respond in time — check figma_status; the window may be minimized or the op may be very large.",
         ),
       );
