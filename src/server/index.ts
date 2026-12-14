@@ -61,7 +61,7 @@ const ROUTE_TARGET = {
   },
   page: {
     type: "string" as const,
-    description: 'Page name, fuzzy ("ui"). Pins to that window or switches. Same page queues.',
+    description: 'Page name, fuzzy ("ui"). Pins to that window or switches.',
   },
   channel: {
     type: "string" as const,

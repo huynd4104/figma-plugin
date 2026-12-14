@@ -1,6 +1,6 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { WebSocket } from "ws";
-import { Bridge, type BridgeOptions } from "../../src/server/bridge.js";
+import { Bridge, ACTIVE_AGENT_MS, type BridgeOptions } from "../../src/server/bridge.js";
 import type { WireMessage, BridgeRequest, PluginHello } from "../../src/shared/protocol.js";
 
 /** A fake Figma plugin that connects over WS, sends hello, and lets the test
@@ -498,10 +498,10 @@ describe("multi-channel routing", () => {
     expect(seen).toEqual(["set_current_page", "get_selection"]);
   });
 
-  it("two sessions on the same file+page share one window instead of going AMBIGUOUS", async () => {
+  it("two sessions on the same file+page spread across its two windows", async () => {
     const { bridge, port } = await newBridge();
     const p = new FakePlugin();
-    p.onRequest = (req) => p.respond(req.id, { ok: true, result: { from: "same-page" } });
+    p.onRequest = (req) => p.respond(req.id, { ok: true, result: { from: "only" } });
     await p.connect(port, { channel: "only", fileName: "acme-mcp-test", pageName: "Flows" });
     const twin = new FakePlugin();
     twin.onRequest = (req) => twin.respond(req.id, { ok: true, result: { from: "twin" } });
@@ -509,46 +509,79 @@ describe("multi-channel routing", () => {
 
     const a = await bridge.dispatch("get_selection", {}, { file: "acme", page: "flow", sessionId: "s-task-a", timeoutMs: 1000 });
     const b = await bridge.dispatch("get_selection", {}, { file: "acme", page: "flow", sessionId: "s-task-b", timeoutMs: 1000 });
-    expect((a.result as { from: string }).from).toBe("same-page");
-    expect((b.result as { from: string }).from).toBe("same-page");
+    expect((a.result as { from: string }).from).toBe("only");
+    expect((b.result as { from: string }).from).toBe("twin");
     expect(bridge.sessionBinding("s-task-a")).toBe("only");
-    expect(bridge.sessionBinding("s-task-b")).toBe("only");
+    expect(bridge.sessionBinding("s-task-b")).toBe("twin");
   });
 
-  it("queues a second same-page session on the busy window instead of the idle twin", async () => {
+  it("a second same-page session runs on the idle twin while the first window is busy", async () => {
     const { bridge, port } = await newBridge();
     const p = new FakePlugin();
     const pSeen: string[] = [];
     p.onRequest = (req) => {
-      pSeen.push(req.id);
-      /* stall the first op so the second would race if routed to the twin */
+      pSeen.push(req.id); // stall: the first op is still running
     };
     await p.connect(port, { channel: "aaa-busy", fileName: "acme-mcp-test", pageName: "Flows" });
     const twin = new FakePlugin();
-    const twinSeen: string[] = [];
-    twin.onRequest = (req) => {
-      twinSeen.push(req.id);
-      twin.respond(req.id, { ok: true, result: { from: "twin" } });
-    };
+    twin.onRequest = (req) => twin.respond(req.id, { ok: true, result: { from: "twin" } });
     await twin.connect(port, { channel: "zzz-idle", fileName: "acme-mcp-test", pageName: "Flows" });
 
     const first = bridge.dispatch("get_selection", {}, { file: "acme", page: "flow", sessionId: "s-busy", timeoutMs: 5000 });
     await delay(30);
-    const second = bridge.dispatch("get_selection", {}, { file: "acme", page: "flow", sessionId: "s-queued", timeoutMs: 5000 });
-    await delay(30);
-
+    const second = await bridge.dispatch("get_selection", {}, { file: "acme", page: "flow", sessionId: "s-parallel", timeoutMs: 1000 });
+    expect((second.result as { from: string }).from).toBe("twin");
     expect(pSeen).toHaveLength(1);
-    expect(twinSeen).toHaveLength(0);
 
     p.respond(pSeen[0]!, { ok: true, result: { from: "busy" } });
-    const firstRes = await first;
-    await delay(30);
-    expect(pSeen).toHaveLength(2);
-    p.respond(pSeen[1]!, { ok: true, result: { from: "busy" } });
-    const secondRes = await second;
-    expect((firstRes.result as { from: string }).from).toBe("busy");
-    expect((secondRes.result as { from: string }).from).toBe("busy");
-    expect(twinSeen).toHaveLength(0);
+    expect(((await first).result as { from: string }).from).toBe("busy");
+  });
+
+  it("one session stays on its own twin even when it names the page and the other twin is idle", async () => {
+    const { bridge, port } = await newBridge();
+    const seen: string[] = [];
+    for (const ch of ["aaa", "zzz"]) {
+      const w = new FakePlugin();
+      w.onRequest = (req) => {
+        seen.push(`${ch}:${(req.params as { tag?: string }).tag ?? ""}`);
+        w.respond(req.id, { ok: true, result: { from: ch } });
+      };
+      await w.connect(port, { channel: ch, fileName: "acme-mcp-test", pageName: "Flows" });
+    }
+    const call = (sessionId: string, tag: string, hint: boolean) =>
+      bridge.dispatch("get_selection", { tag }, { ...(hint ? { file: "acme", page: "flow" } : {}), sessionId, timeoutMs: 1000 });
+
+    await call("s-a", "a1", true);
+    await call("s-b", "b1", true);
+    await call("s-a", "a2", true); // names the page again: must not hop to a twin
+    await call("s-a", "a3", false); // sticky, no hint
+    await call("s-b", "b2", true);
+    expect(seen).toEqual(["aaa:a1", "zzz:b1", "aaa:a2", "aaa:a3", "zzz:b2"]);
+  });
+
+  it("a new session takes the twin with the fewest active agents, not a stale one", async () => {
+    const { bridge, port } = await newBridge();
+    for (const ch of ["aaa", "bbb"]) {
+      const w = new FakePlugin();
+      w.onRequest = (req) => w.respond(req.id, { ok: true, result: { from: ch } });
+      await w.connect(port, { channel: ch, fileName: "acme-mcp-test", pageName: "Flows" });
+    }
+    const route = async (sessionId: string) =>
+      ((await bridge.dispatch("get_selection", {}, { page: "flow", sessionId, timeoutMs: 1000 })).result as { from: string }).from;
+
+    expect(await route("s-1")).toBe("aaa");
+    expect(await route("s-2")).toBe("bbb");
+    expect(await route("s-3")).toBe("aaa"); // 1 vs 1 → lowest channel id
+
+    // s-1 and s-3 (both on aaa) go quiet past ACTIVE_AGENT_MS; s-2 keeps working.
+    const t0 = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(t0 + ACTIVE_AGENT_MS + 1000);
+    try {
+      expect(await route("s-2")).toBe("bbb");
+      expect(await route("s-4")).toBe("aaa"); // aaa now counts 0 active, bbb 1
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("auto-stickies a session to a file so later calls omit file", async () => {

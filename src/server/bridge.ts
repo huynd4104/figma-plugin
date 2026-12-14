@@ -56,6 +56,16 @@ import {
   type WireMessage,
 } from "../shared/protocol.js";
 import { ErrorCode, OpError, toBridgeError } from "./errors.js";
+
+/**
+ * A session that routed an op within this long still counts as an agent
+ * working in that window, when a new agent picks between twin windows. It
+ * measures load, not presence: a working agent calls a tool every few seconds
+ * (p90 gap 21 s in past sessions), while an agent that ended — or waits on its
+ * user — loads nothing. At 10 min, agents from a run that had just finished
+ * kept a twin "busy" and live on Figma both new agents piled onto the other.
+ */
+export const ACTIVE_AGENT_MS = 2 * 60_000;
 import {
   namesMatch,
   resolveRoute,
@@ -560,6 +570,12 @@ export class Bridge {
     string,
     { channel: string; notified: boolean; source: "user" | "auto" }
   >();
+  /**
+   * sessionId → when it last had an op routed. Spreads new agents across
+   * twin windows of one page: a twin counts the sessions bound to it that
+   * routed within ACTIVE_AGENT_MS.
+   */
+  private readonly lastRoutedAt = new Map<string, number>();
   /** Supplied by index.ts so channel pushes can list agent sessions. */
   private sessionsProvider?: () => SessionSummaryWire[];
   private restStatusProvider?: () => RestStatusWire;
@@ -1192,14 +1208,32 @@ export class Bridge {
     }
   }
 
+  /** Other agent sessions bound to each window that routed an op recently. */
+  private activeSessionsByChannel(exclude?: string): Map<string, number> {
+    const cutoff = Date.now() - ACTIVE_AGENT_MS;
+    const counts = new Map<string, number>();
+    for (const [id, at] of this.lastRoutedAt) {
+      if (at < cutoff) {
+        this.lastRoutedAt.delete(id);
+        continue;
+      }
+      if (id === exclude) continue;
+      const ch = this.sessionBindings.get(id)?.channel;
+      if (ch) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+    }
+    return counts;
+  }
+
   /** Run the router over the connected (and recently disconnected) windows. */
   private decide(opts: DispatchOptions, final: boolean): RouteDecision {
+    const active = this.activeSessionsByChannel(opts.sessionId);
     const windows = [...this.channels.values()].map((c) => ({
       channel: c.channel,
       fileName: c.info.fileName,
       pageName: c.info.pageName,
       lastUserActivityAt: c.lastUserActivityAt,
       queueLength: c.queue.length + c.inFlight,
+      activeSessions: active.get(c.channel) ?? 0,
     }));
     const bound = opts.sessionId ? this.sessionBindings.get(opts.sessionId) : undefined;
     const boundLast = bound ? this.gone.get(bound.channel)?.info : undefined;
@@ -1342,6 +1376,12 @@ export class Bridge {
         // who made the binding, and tell the agent once.
         this.sessionBindings.set(opts.sessionId, { channel: conn.channel, notified: false, source: prev.source });
       }
+    }
+
+    if (opts.sessionId) {
+      // Re-insert so the map stays in last-routed order (and bounded by pruning).
+      this.lastRoutedAt.delete(opts.sessionId);
+      this.lastRoutedAt.set(opts.sessionId, Date.now());
     }
 
     const binding = opts.sessionId ? this.sessionBindings.get(opts.sessionId) : undefined;

@@ -4,8 +4,10 @@
  * Agents think in file + page names, not opaque channel ids. Several windows
  * may be connected at once — different files, or two windows of the same file
  * on different pages — and they run in parallel because each window is its
- * own plugin main thread. Same file + same page collapses onto ONE window so
- * two plugin threads never race on one canvas.
+ * own plugin main thread. Several windows of the same file on the same page
+ * (Window → New window) are separate multiplayer clients, so agents spread
+ * across them: each session keeps the window it started on, and a new session
+ * takes the twin with the fewest active agents. Within one window ops queue.
  *
  * Explicit `file`/`page`/`channel` always win. Otherwise the session's sticky
  * target (user Connect, or auto after the first successful route) wins. A
@@ -25,6 +27,8 @@ export interface RouteWindow {
   /** 0 = the user has not touched this window since it connected. */
   lastUserActivityAt: number;
   queueLength: number;
+  /** Other agent sessions that routed to this window recently. */
+  activeSessions?: number;
 }
 
 export type RouteArg =
@@ -173,12 +177,24 @@ function uniqueMatch(windows: RouteWindow[], pred: (w: RouteWindow) => boolean):
   return windows.filter(pred);
 }
 
-function collapseSamePage(windows: RouteWindow[]): RouteWindow {
-  // Two windows of the same file on the same page: pin to ONE thread so the
-  // Plugin API never sees overlapping mutations on one canvas. The pick is
-  // stable by channel id — load-balancing onto the idle twin would run two
-  // plugin main threads against the same document.
-  const ranked = [...windows].sort((a, b) => a.channel.localeCompare(b.channel));
+/**
+ * Pick one of several windows showing the same file + page. Each is its own
+ * multiplayer client with its own plugin thread, so different agents can draw
+ * through different twins at once — like two people editing one page. One
+ * agent must stay on ONE twin, though: its own reads then always see its own
+ * writes, and a twin's queue keeps its ops in order. So the session's current
+ * window wins; a new session takes the twin with the fewest active agents,
+ * then the shortest queue, then the lowest channel id (stable).
+ */
+function pickTwin(windows: RouteWindow[], prefer?: string): RouteWindow {
+  const mine = prefer ? windows.find((w) => w.channel === prefer) : undefined;
+  if (mine) return mine;
+  const ranked = [...windows].sort(
+    (a, b) =>
+      (a.activeSessions ?? 0) - (b.activeSessions ?? 0) ||
+      a.queueLength - b.queueLength ||
+      a.channel.localeCompare(b.channel),
+  );
   return ranked[0]!;
 }
 
@@ -203,14 +219,15 @@ function pickAmongFile(
   windows: RouteWindow[],
   page: string | undefined,
   now: number,
+  prefer?: string,
 ): { window: RouteWindow; ensurePage?: string } | { ambiguous: true } {
   if (windows.length === 0) return { ambiguous: true };
   if (page) {
     const onPage = uniqueMatch(windows, (w) => namesMatch(w.pageName, page));
     if (onPage.length === 1) return { window: onPage[0]! };
-    if (onPage.length > 1) return { window: collapseSamePage(onPage) };
+    if (onPage.length > 1) return { window: pickTwin(onPage, prefer) };
     // No window is on that page — use one window of the file and switch.
-    return { window: collapseSamePage(windows), ensurePage: page };
+    return { window: pickTwin(windows, prefer), ensurePage: page };
   }
   if (windows.length === 1) return { window: windows[0]! };
   const byPage = new Map<string, RouteWindow[]>();
@@ -220,14 +237,14 @@ function pickAmongFile(
     list.push(w);
     byPage.set(k, list);
   }
-  if (byPage.size === 1) return { window: collapseSamePage(windows) };
+  if (byPage.size === 1) return { window: pickTwin(windows, prefer) };
   const focused = focusedWindow(windows, now);
   if (focused) return { window: focused };
   return { ambiguous: true };
 }
 
 function filePageNotice(w: RouteWindow): string {
-  return `This session now targets "${w.fileName || "untitled"}" · "${w.pageName || "?"}". Later calls stay here unless you pass a different file/page. Other agents on other files or pages (separate windows) run in parallel.`;
+  return `This session now targets "${w.fileName || "untitled"}" · "${w.pageName || "?"}". Later calls stay here unless you pass a different file/page. Agents in other windows (other files, other pages, or a second window of this page) run in parallel.`;
 }
 
 /** The routing steps that guess rather than follow an instruction. */
@@ -364,7 +381,7 @@ function resolveCore(input: RouteInput & { now: number }): RouteDecision {
       }
     }
     if (wantPage && wantFile) {
-      const picked = pickAmongFile(matched, wantPage, now);
+      const picked = pickAmongFile(matched, wantPage, now, input.sessionBoundChannel);
       if ("ambiguous" in picked) {
         return {
           ok: false,
@@ -400,7 +417,7 @@ function resolveCore(input: RouteInput & { now: number }): RouteDecision {
           hint: `Matches: ${describeWindows(onPage)}. Pass file too.`,
         };
       }
-      const picked = pickAmongFile(onPage, undefined, now);
+      const picked = pickAmongFile(onPage, undefined, now, input.sessionBoundChannel);
       if ("ambiguous" in picked) {
         return {
           ok: false,
@@ -418,7 +435,7 @@ function resolveCore(input: RouteInput & { now: number }): RouteDecision {
       };
     }
     // File only.
-    const picked = pickAmongFile(matched, undefined, now);
+    const picked = pickAmongFile(matched, undefined, now, input.sessionBoundChannel);
     if ("ambiguous" in picked) {
       return {
         ok: false,
@@ -462,7 +479,7 @@ function resolveCore(input: RouteInput & { now: number }): RouteDecision {
       const sameFile = windows.filter((x) => normalizeName(x.fileName) === fileKey);
       const onPage = sameFile.filter((x) => normalizeName(x.pageName) === normalizeName(last.pageName));
       const back =
-        sameFile.length === 1 ? sameFile[0] : onPage.length > 0 ? collapseSamePage(onPage) : undefined;
+        sameFile.length === 1 ? sameFile[0] : onPage.length > 0 ? pickTwin(onPage) : undefined;
       if (back) {
         return {
           ok: true,
@@ -495,7 +512,7 @@ function resolveCore(input: RouteInput & { now: number }): RouteDecision {
 
   // 6. Every window is the same file — the "page đang làm" case.
   if (allSameFile(windows)) {
-    const picked = pickAmongFile(windows, undefined, now);
+    const picked = pickAmongFile(windows, undefined, now, input.sessionBoundChannel);
     if (!("ambiguous" in picked)) {
       return {
         ok: true,

@@ -39,14 +39,14 @@ MCP clients (N × Claude Code / Codex / Cursor — one server process each)
 `dispatch(op, params, {channel?, file?, page?, sessionId?})` resolves the target window:
 
 1. **Explicit `channel`** (id, or a file name stuffed in that field) → that window, or `CHANNEL_NOT_FOUND`.
-2. **`file` / `page`** (fuzzy) → the matching window. Two windows of the same file+page collapse onto one thread. A page the file is not currently showing is switched via `set_current_page` first.
+2. **`file` / `page`** (fuzzy) → the matching window. Several windows of the same file+page are **twins**: the session keeps the twin it is bound to; a new session takes the twin with the fewest agents that routed an op in the last 2 min (`ACTIVE_AGENT_MS`: load, not presence — an agent that ended stops counting), then the shorter queue, then the lowest channel id. A page the file is not currently showing is switched via `set_current_page` first.
 3. **Session sticky** — user Connect, or auto after the first successful file/page/focus route. Later calls from that session omit file/page.
 4. **Single window** → auto-route.
 5. **All windows the same file** → the focused page, or the only page.
 6. **Focused window** — last user selection/page change within 5 minutes.
 7. **Several different files, none of the above** → `AMBIGUOUS_CHANNEL` listing **file · page**, telling the agent to pass `file` (never to ask the user to click Connect).
 
-Different channels (different files, or different pages with their own windows) run **in parallel**. Same page serialises. A page switch is queued directly ahead of its op, so two sessions on different pages of one window never run on each other's page.
+Different channels (different files, different pages with their own windows, or twin windows of one page) run **in parallel**; one window serialises. Twins are separate multiplayer clients, so Figma merges their edits like two people on one page — one agent stays on one twin, so it always reads its own writes; another agent's fresh nodes may take a moment to appear, and two agents editing the same node is last-write-wins. A page switch is queued directly ahead of its op, so two sessions on different pages of one window never run on each other's page.
 
 **Reconnect gap.** A window that disconnected less than 15 s ago (`RECONNECT_GRACE_MS`) keeps its claim: an op that would have gone there — its session is bound to it, or its `file`/`page`/`channel` matches it, or a guess (single window / focus) that it would have changed — waits for it instead of landing on another file. Waiting ops are routed again one by one on every `hello`. Past the grace, a bound session follows its window if it came back under a new channel (same file), otherwise fails `CHANNEL_NOT_FOUND` naming the file and page it was on. A dropped MCP call (client cancel, or a follower's `/rpc` request closing) removes its op from the queue.
 
